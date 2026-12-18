@@ -1,0 +1,6 @@
+{
+  "name": "SignalPulse",
+  "description": "Deriv & MT5 Live Feed — Trading signal hub with configurable HTTPS JSON relay integration, symbol search, and quick-copy trade levels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
