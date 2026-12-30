@@ -26,7 +26,11 @@ interface RawSignalRecord {
   sl?: unknown;
   stopLoss?: unknown;
   tp?: unknown;
+  tp1?: unknown;
+  tp2?: unknown;
   takeProfit?: unknown;
+  hitPrice?: unknown;
+  hitLevel?: unknown;
   status?: unknown;
   state?: unknown;
   market?: unknown;
@@ -39,22 +43,30 @@ interface RawSignalRecord {
   comment?: unknown;
 }
 
+interface DerivCandle {
+  epoch: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+}
+
 function isPrivateOrBlockedIpv4(ip: string): boolean {
   const parts = ip.split('.').map((n) => Number.parseInt(n, 10));
   if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
     return true;
   }
   const [a, b] = parts;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local & cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 benchmark
-  if (a >= 224) return true; // multicast & reserved
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 0 && parts[2] === 0) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
   return false;
 }
 
@@ -71,8 +83,14 @@ function isPrivateOrBlockedIp(ip: string): boolean {
         return isPrivateOrBlockedIpv4(mappedV4);
       }
     }
-    // fc00::/7 (unique local fc.. or fd..) and fe80::/10 (link-local)
-    if (lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb')) {
+    if (
+      lower.startsWith('fc') ||
+      lower.startsWith('fd') ||
+      lower.startsWith('fe8') ||
+      lower.startsWith('fe9') ||
+      lower.startsWith('fea') ||
+      lower.startsWith('feb')
+    ) {
       return true;
     }
     return false;
@@ -154,7 +172,9 @@ function normalizeSignals(decoded: unknown): Array<Record<string, unknown>> {
       const symbolRaw = item.symbol ?? item.pair ?? item.asset ?? 'UNKNOWN';
       const entryRaw = item.entry ?? item.entryPrice ?? '—';
       const slRaw = item.sl ?? item.stopLoss ?? '—';
-      const tpRaw = item.tp ?? item.takeProfit ?? '—';
+      const tpRaw = item.tp ?? item.tp2 ?? item.takeProfit ?? '—';
+      const tp1Raw = item.tp1;
+      const tp2Raw = item.tp2 ?? tpRaw;
       const statusRaw = item.status ?? item.state ?? 'OPEN';
       const idRaw = item.id ?? `${String(symbolRaw)}-${idx}-${String(entryRaw)}`;
 
@@ -165,6 +185,17 @@ function normalizeSignals(decoded: unknown): Array<Record<string, unknown>> {
         entry: typeof entryRaw === 'number' || typeof entryRaw === 'string' ? entryRaw : String(entryRaw),
         sl: typeof slRaw === 'number' || typeof slRaw === 'string' ? slRaw : String(slRaw),
         tp: typeof tpRaw === 'number' || typeof tpRaw === 'string' ? tpRaw : String(tpRaw),
+        tp1:
+          tp1Raw !== undefined && (typeof tp1Raw === 'number' || typeof tp1Raw === 'string')
+            ? tp1Raw
+            : undefined,
+        tp2: typeof tp2Raw === 'number' || typeof tp2Raw === 'string' ? tp2Raw : undefined,
+        hitPrice:
+          item.hitPrice !== undefined &&
+          (typeof item.hitPrice === 'number' || typeof item.hitPrice === 'string')
+            ? item.hitPrice
+            : undefined,
+        hitLevel: item.hitLevel ? String(item.hitLevel) : undefined,
         status: String(statusRaw).toUpperCase().trim(),
         market: item.market ? String(item.market) : undefined,
         timeframe: item.timeframe ? String(item.timeframe) : item.tf ? String(item.tf) : undefined,
@@ -233,94 +264,1352 @@ async function fetchExternalJsonWithValidation(initialUrl: string): Promise<unkn
   throw new Error('Too many redirects while fetching feed.');
 }
 
+function escapeTelegramHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+async function fetchDerivCandlesViaWs(
+  symbols: Array<{ code: string; label: string; decimals: number }>,
+  granularity: number,
+): Promise<Array<{ symbol: string; code: string; decimals: number; candles: DerivCandle[] }>> {
+  const configuredAppId = process.env.DERIV_APP_ID?.trim();
+  const wsUrl = configuredAppId
+    ? `wss://api.derivws.com/trading/v1/options/ws/public?app_id=${encodeURIComponent(configuredAppId)}`
+    : 'wss://api.derivws.com/trading/v1/options/ws/public';
+
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    const results: Array<{ symbol: string; code: string; decimals: number; candles: DerivCandle[] }> = [];
+    const symbolMap = new Map(symbols.map((s) => [s.code, s]));
+
+    const timeout = setTimeout(() => {
+      try {
+        ws.close();
+      } catch {
+        // ignore close error
+      }
+      if (results.length > 0) {
+        resolve(results);
+      } else {
+        reject(new Error('Deriv market WebSocket timed out.'));
+      }
+    }, 9000);
+
+    ws.addEventListener('open', () => {
+      for (const item of symbols) {
+        ws.send(
+          JSON.stringify({
+            ticks_history: item.code,
+            adjust_start_time: 1,
+            count: 80,
+            end: 'latest',
+            granularity,
+            style: 'candles',
+            passthrough: { code: item.code },
+          }),
+        );
+      }
+    });
+
+    ws.addEventListener('message', (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as {
+          msg_type?: string;
+          candles?: Array<{
+            epoch: number;
+            open: string | number;
+            high: string | number;
+            low: string | number;
+            close: string | number;
+          }>;
+          echo_req?: { ticks_history?: string };
+          passthrough?: { code?: string };
+          error?: { message?: string };
+        };
+
+        const code = msg.passthrough?.code ?? msg.echo_req?.ticks_history;
+        if (!code) return;
+        const meta = symbolMap.get(code);
+        if (!meta) return;
+
+        if (msg.candles && Array.isArray(msg.candles)) {
+          results.push({
+            symbol: meta.label,
+            code: meta.code,
+            decimals: meta.decimals,
+            candles: msg.candles.map((c) => ({
+              epoch: Number(c.epoch),
+              open: Number(c.open),
+              high: Number(c.high),
+              low: Number(c.low),
+              close: Number(c.close),
+            })),
+          });
+        } else if (msg.error) {
+          results.push({
+            symbol: meta.label,
+            code: meta.code,
+            decimals: meta.decimals,
+            candles: [],
+          });
+        }
+
+        if (results.length >= symbols.length) {
+          clearTimeout(timeout);
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          resolve(results);
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      clearTimeout(timeout);
+      reject(new Error('Could not connect to Deriv WebSocket market feed.'));
+    });
+  });
+}
+
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
+  app.use(express.json({ limit: '64kb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get('/api/integrations/status', (_req, res) => {
+    res.json({
+      derivConfigured: Boolean(process.env.DERIV_API_TOKEN?.trim() && process.env.DERIV_APP_ID?.trim()),
+      telegramConfigured: Boolean(
+        process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim(),
+      ),
+    });
+  });
+
+  app.get('/api/deriv/account', async (_req, res) => {
+    const token = process.env.DERIV_API_TOKEN?.trim();
+    const appId = process.env.DERIV_APP_ID?.trim();
+
+    if (!token || !appId) {
+      res.status(503).json({
+        configured: false,
+        error: 'Configure DERIV_API_TOKEN and DERIV_APP_ID in Settings -> Secrets to inspect your Deriv account.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+    try {
+      const response = await fetch('https://api.derivws.com/trading/v1/options/accounts', {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Deriv-App-ID': appId,
+          'Content-Type': 'application/json',
+        },
+        signal: controller.signal,
+      });
+
+      const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!response.ok) {
+        res.status(response.status).json({
+          configured: true,
+          connected: false,
+          error:
+            typeof payload.message === 'string'
+              ? payload.message
+              : `Deriv REST API returned HTTP ${response.status}`,
+        });
+        return;
+      }
+
+      res.json({
+        configured: true,
+        connected: true,
+        accounts: payload.data ?? payload,
+      });
+    } catch (err) {
+      res.status(502).json({
+        configured: true,
+        connected: false,
+        error: err instanceof Error ? err.message : 'Unable to reach Deriv REST API.',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  const ALLOWED_GRANULARITIES = new Map<number, string>([
+    [60, 'M1'],
+    [300, 'M5'],
+    [900, 'M15'],
+    [1800, 'M30'],
+    [3600, 'H1'],
+    [14400, 'H4'],
+  ]);
+
+  const TRACKED_DERIV_SYMBOLS = [
+    { code: 'BOOM500', label: 'Boom 500 Index', decimals: 2 },
+    { code: 'CRASH500', label: 'Crash 500 Index', decimals: 2 },
+    { code: 'CRASH1000', label: 'Crash 1000 Index', decimals: 2 },
+    { code: 'BOOM1000', label: 'Boom 1000 Index', decimals: 2 },
+    { code: 'R_75', label: 'Volatility 75 Index', decimals: 2 },
+    { code: 'R_100', label: 'Volatility 100 Index', decimals: 2 },
+    { code: '1HZ100V', label: 'Volatility 100 (1s) Index', decimals: 2 },
+    { code: 'frxXAUUSD', label: 'XAUUSD (Gold)', decimals: 2 },
+    { code: 'frxEURUSD', label: 'EURUSD', decimals: 5 },
+  ];
+
+  interface TrackedSignalState {
+    id: string;
+    code: string;
+    side: 'BUY' | 'SELL';
+    symbol: string;
+    entry: string;
+    sl: string;
+    tp: string;
+    tp1: string;
+    tp2: string;
+    entryNum: number;
+    slNum: number;
+    tp1Num: number;
+    tp2Num: number;
+    hitPrice?: string;
+    hitLevel?: string;
+    status: 'OPEN' | 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
+    market: string;
+    timeframe: string;
+    timestamp: string;
+    notes: string;
+    alertedOpen: boolean;
+    alertedTp1: boolean;
+    alertedClose: boolean;
+    openedEpoch: number;
+  }
+
+  interface HitEventRecord {
+    id: string;
+    side: 'BUY' | 'SELL';
+    symbol: string;
+    entry: string;
+    sl: string;
+    tp: string;
+    tp1: string;
+    tp2: string;
+    hitPrice: string;
+    hitLevel: string;
+    status: 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
+    market: string;
+    timeframe: string;
+    timestamp: string;
+    notes: string;
+  }
+
+  const autoScanner = {
+    enabled: true,
+    granularity: 300,
+    atrMult: 1.5,
+    riskReward: 2.2,
+    intervalSeconds: 20,
+    lastScanAt: null as string | null,
+    alertsSentCount: 0,
+    tpHitsCount: 0,
+    slHitsCount: 0,
+    skippedChoppyCount: 0,
+    lastDispatchError: null as string | null,
+    isScanning: false,
+    trackedSetups: new Map<string, TrackedSignalState>(),
+    cooldownUntilEpoch: new Map<string, number>(),
+    hitHistory: [] as HitEventRecord[],
+  };
+
+  function computeEma(values: number[], period: number): number {
+    if (values.length === 0) return 0;
+    const k = 2 / (period + 1);
+    let ema = values[0];
+    for (let i = 1; i < values.length; i += 1) {
+      ema = values[i] * k + ema * (1 - k);
+    }
+    return ema;
+  }
+
+  function computeRsi(closes: number[], period = 14): number {
+    if (closes.length < period + 1) return 50;
+    let gains = 0;
+    let losses = 0;
+    const start = closes.length - period;
+    for (let i = start; i < closes.length; i += 1) {
+      const diff = closes[i] - closes[i - 1];
+      if (diff >= 0) gains += diff;
+      else losses += Math.abs(diff);
+    }
+    if (losses === 0) return gains === 0 ? 50 : 100;
+    const rs = gains / losses;
+    return 100 - 100 / (1 + rs);
+  }
+
+  function evaluateConfluenceSetup(
+    code: string,
+    closedCandles: DerivCandle[],
+  ): { side: 'BUY' | 'SELL'; score: number; reason: string } | null {
+    if (closedCandles.length < 30) return null;
+    const closes = closedCandles.map((c) => c.close);
+    const last = closedCandles[closedCandles.length - 1];
+    const prev = closedCandles[closedCandles.length - 2];
+
+    const ema9 = computeEma(closes, 9);
+    const ema21 = computeEma(closes, 21);
+    const ema50 = computeEma(closes.slice(-55), Math.min(50, closes.length));
+    const rsi = computeRsi(closes, 14);
+    const isBullBar = last.close > last.open;
+    const isBearBar = last.close < last.open;
+
+    const isBoom = code.startsWith('BOOM');
+    const isCrash = code.startsWith('CRASH');
+
+    if (isBoom) {
+      // Boom spikes upward: only consider high-conviction BUY setups, avoid exhausted tops
+      let score = 0;
+      const tags: string[] = [];
+      if (rsi <= 46) {
+        score += 35;
+        tags.push(`RSI ${rsi.toFixed(0)} pullback`);
+      } else if (rsi <= 62 && ema9 > ema21) {
+        score += 25;
+        tags.push(`RSI ${rsi.toFixed(0)} momentum`);
+      } else if (rsi > 70) {
+        return null; // Do not chase exhausted spike top
+      }
+      if (ema9 > ema21) {
+        score += 25;
+        tags.push('EMA9>21');
+      }
+      if (last.close > ema50) {
+        score += 15;
+        tags.push('>EMA50');
+      }
+      if (isBullBar && last.close >= prev.close) {
+        score += 25;
+        tags.push('Bull close');
+      }
+      if (score >= 70) {
+        return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
+      return null;
+    }
+
+    if (isCrash) {
+      // Crash spikes downward: only consider high-conviction SELL setups, avoid oversold bottoms
+      let score = 0;
+      const tags: string[] = [];
+      if (rsi >= 54) {
+        score += 35;
+        tags.push(`RSI ${rsi.toFixed(0)} rally`);
+      } else if (rsi >= 38 && ema9 < ema21) {
+        score += 25;
+        tags.push(`RSI ${rsi.toFixed(0)} momentum`);
+      } else if (rsi < 30) {
+        return null; // Do not chase exhausted crash bottom
+      }
+      if (ema9 < ema21) {
+        score += 25;
+        tags.push('EMA9<21');
+      }
+      if (last.close < ema50) {
+        score += 15;
+        tags.push('<EMA50');
+      }
+      if (isBearBar && last.close <= prev.close) {
+        score += 25;
+        tags.push('Bear close');
+      }
+      if (score >= 70) {
+        return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
+      return null;
+    }
+
+    // Volatility & FX/Metals: require clear trend + RSI anti-exhaustion + closed bar confirmation
+    if (ema9 > ema21 && isBullBar && rsi >= 42 && rsi <= 68) {
+      let score = 50;
+      const tags = ['EMA9>21', `RSI ${rsi.toFixed(0)}`, 'Bull close'];
+      if (ema21 > ema50) {
+        score += 25;
+        tags.push('EMA21>50');
+      }
+      if (last.close > prev.high) {
+        score += 20;
+        tags.push('Break high');
+      } else if (last.close > prev.close) {
+        score += 15;
+      }
+      if (score >= 70) {
+        return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
+    }
+
+    if (ema9 < ema21 && isBearBar && rsi <= 58 && rsi >= 32) {
+      let score = 50;
+      const tags = ['EMA9<21', `RSI ${rsi.toFixed(0)}`, 'Bear close'];
+      if (ema21 < ema50) {
+        score += 25;
+        tags.push('EMA21<50');
+      }
+      if (last.close < prev.low) {
+        score += 20;
+        tags.push('Break low');
+      } else if (last.close < prev.close) {
+        score += 15;
+      }
+      if (score >= 70) {
+        return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
+    }
+
+    return null;
+  }
+
+  function recordHitHistory(event: HitEventRecord) {
+    if (autoScanner.hitHistory.some((h) => h.id === event.id)) return;
+    autoScanner.hitHistory.unshift(event);
+    if (autoScanner.hitHistory.length > 24) {
+      autoScanner.hitHistory.length = 24;
+    }
+  }
+
+  async function sendTelegramHtml(htmlText: string): Promise<{ messageId: number | null }> {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
+    if (!botToken || !chatId) {
+      throw new Error(
+        'Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in AI Studio Settings -> Secrets to deliver Telegram alerts.',
+      );
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+    try {
+      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: htmlText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
+
+      const tgData = (await tgResponse.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { message_id?: number };
+      };
+
+      if (!tgResponse.ok || !tgData.ok) {
+        throw new Error(tgData.description || `Telegram API returned HTTP ${tgResponse.status}`);
+      }
+
+      return { messageId: tgData.result?.message_id ?? null };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function toMt5TfLabel(rawTf?: string): string {
+    if (!rawTf) return '';
+    const lower = rawTf.trim().toLowerCase();
+    const map: Record<string, string> = {
+      '1m': 'M1',
+      '5m': 'M5',
+      '15m': 'M15',
+      '30m': 'M30',
+      '1h': 'H1',
+      '4h': 'H4',
+      '1d': 'D1',
+    };
+    return map[lower] ?? rawTf.trim().toUpperCase();
+  }
+
+  function resolveServerTargets(sig: {
+    entry: string | number;
+    tp: string | number;
+    tp1?: string | number;
+    tp2?: string | number;
+  }): { tp1: string; tp2: string } {
+    if (sig.tp1 !== undefined && sig.tp2 !== undefined) {
+      return { tp1: String(sig.tp1), tp2: String(sig.tp2) };
+    }
+    const entryNum = Number(sig.entry);
+    const tpNum = Number(sig.tp);
+    if (Number.isFinite(entryNum) && Number.isFinite(tpNum)) {
+      const tpStr = String(sig.tp);
+      const decMatch = tpStr.match(/\.(\d+)/);
+      const decimals = decMatch ? decMatch[1].length : 2;
+      const mid = (entryNum + tpNum) / 2;
+      return {
+        tp1: sig.tp1 !== undefined ? String(sig.tp1) : mid.toFixed(decimals),
+        tp2: sig.tp2 !== undefined ? String(sig.tp2) : String(sig.tp),
+      };
+    }
+    return {
+      tp1: sig.tp1 !== undefined ? String(sig.tp1) : String(sig.tp),
+      tp2: sig.tp2 !== undefined ? String(sig.tp2) : String(sig.tp),
+    };
+  }
+
+  function formatSignalAlertHtml(sig: {
+    side: string;
+    symbol: string;
+    timeframe?: string;
+    entry: string | number;
+    sl: string | number;
+    tp: string | number;
+    tp1?: string | number;
+    tp2?: string | number;
+    hitPrice?: string | number;
+    hitLevel?: string;
+    status: string;
+  }): string {
+    const upperStatus = sig.status.toUpperCase();
+    const isTp1 = upperStatus.includes('TP 1') || upperStatus.includes('TP1');
+    const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
+    const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
+    const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+    const targets = resolveServerTargets(sig);
+
+    if (isTpHit) {
+      const level = sig.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
+      const price = sig.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
+      return [
+        '<b>Successful Signal</b>',
+        escapeTelegramHtml(sig.symbol),
+        `${escapeTelegramHtml(level)} Hit`,
+        `@ <code>${escapeTelegramHtml(String(price))}</code>`,
+      ].join('\n');
+    }
+
+    if (isSlHit) {
+      const price = sig.hitPrice ?? sig.sl;
+      return [
+        '<b>SL Triggered</b>',
+        escapeTelegramHtml(sig.symbol),
+        'SL Hit',
+        `@ <code>${escapeTelegramHtml(String(price))}</code>`,
+      ].join('\n');
+    }
+
+    const upperSide = sig.side.toUpperCase();
+    const sideTitle =
+      upperSide.includes('SELL') || upperSide.includes('PUT')
+        ? 'Sell'
+        : upperSide.includes('BUY') || upperSide.includes('CALL')
+          ? 'Buy'
+          : sig.side;
+
+    const lines = [
+      '<b>SIGNALPULSE</b>',
+      `  ${escapeTelegramHtml(sideTitle)}`,
+      `  ${escapeTelegramHtml(sig.symbol)}`,
+    ];
+    const tf = toMt5TfLabel(sig.timeframe);
+    if (tf) {
+      lines.push(`  ${escapeTelegramHtml(tf)}`);
+    }
+    lines.push(`  TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+    lines.push(`  TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
+    lines.push(`⚪ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
+    return lines.join('\n');
+  }
+
+  let activeScanPromise: Promise<Array<Record<string, unknown>>> | null = null;
+
+  async function scanDerivAndAutoDispatch(options?: {
+    granularity?: number;
+    atrMult?: number;
+    riskReward?: number;
+    allowTelegram?: boolean;
+  }): Promise<Array<Record<string, unknown>>> {
+    if (activeScanPromise) {
+      return activeScanPromise;
+    }
+
+    activeScanPromise = (async () => {
+      const granularity =
+        options?.granularity && ALLOWED_GRANULARITIES.has(options.granularity)
+          ? options.granularity
+          : autoScanner.granularity;
+      const timeframeLabel = ALLOWED_GRANULARITIES.get(granularity) ?? 'M5';
+      const atrMult =
+        options?.atrMult && Number.isFinite(options.atrMult)
+          ? Math.min(Math.max(options.atrMult, 0.5), 5.0)
+          : autoScanner.atrMult;
+      const riskReward =
+        options?.riskReward && Number.isFinite(options.riskReward)
+          ? Math.min(Math.max(options.riskReward, 0.5), 10.0)
+          : autoScanner.riskReward;
+
+      const seriesList = await fetchDerivCandlesViaWs(TRACKED_DERIV_SYMBOLS, granularity);
+      const telegramReady = Boolean(
+        process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim(),
+      );
+      const shouldDispatchTelegram = Boolean(
+        (options?.allowTelegram ?? autoScanner.enabled) && autoScanner.enabled && telegramReady,
+      );
+
+      const outputSignals: Array<Record<string, unknown>> = [];
+
+      for (const s of seriesList) {
+        if (s.candles.length < 5) continue;
+        const candles = s.candles;
+        const latest = candles[candles.length - 1];
+        const recent = candles.slice(-10);
+        const avgClose = recent.reduce((acc, c) => acc + c.close, 0) / recent.length;
+
+        let trSum = 0;
+        for (let i = 1; i < candles.length; i += 1) {
+          const cur = candles[i];
+          const prev = candles[i - 1];
+          const tr = Math.max(
+            cur.high - cur.low,
+            Math.abs(cur.high - prev.close),
+            Math.abs(cur.low - prev.close),
+          );
+          trSum += tr;
+        }
+        const atr = Math.max(trSum / Math.max(candles.length - 1, 1), latest.close * 0.0006);
+
+        const setupKey = `${s.code}:${granularity}`;
+        let tracked = autoScanner.trackedSetups.get(setupKey);
+
+        if (tracked && (tracked.status === 'OPEN' || tracked.status === 'TP 1 HIT')) {
+          const candlesSinceOpen = candles.filter((c) => c.epoch >= tracked!.openedEpoch);
+          const checkSet = candlesSinceOpen.length > 0 ? candlesSinceOpen : [latest];
+
+          let sawTp1 = false;
+          let sawTp2 = false;
+          let sawSl = false;
+          let tp1Epoch = latest.epoch;
+          let tp2Epoch = latest.epoch;
+          let slEpoch = latest.epoch;
+
+          for (const c of checkSet) {
+            const cTp2 =
+              tracked.side === 'BUY' ? c.high >= tracked.tp2Num : c.low <= tracked.tp2Num;
+            const cTp1 =
+              tracked.side === 'BUY' ? c.high >= tracked.tp1Num : c.low <= tracked.tp1Num;
+            const cSl =
+              tracked.side === 'BUY' ? c.low <= tracked.slNum : c.high >= tracked.slNum;
+
+            if (cTp1 && !sawTp1) {
+              sawTp1 = true;
+              tp1Epoch = c.epoch;
+            }
+            if (cTp2 && !sawTp2) {
+              sawTp2 = true;
+              tp2Epoch = c.epoch;
+            }
+            if (cSl && !sawSl) {
+              sawSl = true;
+              slEpoch = c.epoch;
+            }
+          }
+
+          if (sawTp1 && !tracked.alertedTp1) {
+            const tp1Iso = new Date(tp1Epoch * 1000).toISOString();
+            tracked.status = 'TP 1 HIT';
+            tracked.hitLevel = 'TP 1';
+            tracked.hitPrice = tracked.tp1;
+            tracked.timestamp = tp1Iso;
+            tracked.notes = `TP 1 hit at ${tracked.tp1} (${timeframeLabel}).`;
+
+            recordHitHistory({
+              id: `${tracked.id}-tp1`,
+              side: tracked.side,
+              symbol: tracked.symbol,
+              entry: tracked.entry,
+              sl: tracked.sl,
+              tp: tracked.tp,
+              tp1: tracked.tp1,
+              tp2: tracked.tp2,
+              hitPrice: tracked.tp1,
+              hitLevel: 'TP 1',
+              status: 'TP 1 HIT',
+              market: tracked.market,
+              timeframe: tracked.timeframe,
+              timestamp: tp1Iso,
+              notes: tracked.notes,
+            });
+
+            if (shouldDispatchTelegram) {
+              try {
+                await sendTelegramHtml(
+                  formatSignalAlertHtml({
+                    side: tracked.side,
+                    symbol: tracked.symbol,
+                    timeframe: tracked.timeframe,
+                    entry: tracked.entry,
+                    sl: tracked.sl,
+                    tp: tracked.tp,
+                    tp1: tracked.tp1,
+                    tp2: tracked.tp2,
+                    hitLevel: 'TP 1',
+                    hitPrice: tracked.tp1,
+                    status: 'TP 1 HIT',
+                  }),
+                );
+                tracked.alertedTp1 = true;
+                autoScanner.alertsSentCount += 1;
+                autoScanner.tpHitsCount += 1;
+                autoScanner.lastDispatchError = null;
+              } catch (err) {
+                autoScanner.lastDispatchError =
+                  err instanceof Error ? err.message : 'Telegram TP 1 alert failed.';
+              }
+            } else {
+              tracked.alertedTp1 = true;
+              autoScanner.tpHitsCount += 1;
+            }
+          }
+
+          if (sawTp2 && !tracked.alertedClose) {
+            const tp2Iso = new Date(tp2Epoch * 1000).toISOString();
+            tracked.status = 'TP 2 HIT';
+            tracked.hitLevel = 'TP 2';
+            tracked.hitPrice = tracked.tp2;
+            tracked.timestamp = tp2Iso;
+            tracked.notes = `TP 2 hit at ${tracked.tp2} (${timeframeLabel}).`;
+
+            recordHitHistory({
+              id: `${tracked.id}-tp2`,
+              side: tracked.side,
+              symbol: tracked.symbol,
+              entry: tracked.entry,
+              sl: tracked.sl,
+              tp: tracked.tp,
+              tp1: tracked.tp1,
+              tp2: tracked.tp2,
+              hitPrice: tracked.tp2,
+              hitLevel: 'TP 2',
+              status: 'TP 2 HIT',
+              market: tracked.market,
+              timeframe: tracked.timeframe,
+              timestamp: tp2Iso,
+              notes: tracked.notes,
+            });
+
+            if (shouldDispatchTelegram) {
+              try {
+                await sendTelegramHtml(
+                  formatSignalAlertHtml({
+                    side: tracked.side,
+                    symbol: tracked.symbol,
+                    timeframe: tracked.timeframe,
+                    entry: tracked.entry,
+                    sl: tracked.sl,
+                    tp: tracked.tp,
+                    tp1: tracked.tp1,
+                    tp2: tracked.tp2,
+                    hitLevel: 'TP 2',
+                    hitPrice: tracked.tp2,
+                    status: 'TP 2 HIT',
+                  }),
+                );
+                tracked.alertedClose = true;
+                autoScanner.alertsSentCount += 1;
+                autoScanner.tpHitsCount += 1;
+                autoScanner.lastDispatchError = null;
+              } catch (err) {
+                autoScanner.lastDispatchError =
+                  err instanceof Error ? err.message : 'Telegram TP 2 alert failed.';
+              }
+            } else {
+              tracked.alertedClose = true;
+              autoScanner.tpHitsCount += 1;
+            }
+          } else if (sawSl && !tracked.alertedClose) {
+            const slIso = new Date(slEpoch * 1000).toISOString();
+            tracked.status = 'SL HIT';
+            tracked.hitLevel = 'SL';
+            tracked.hitPrice = tracked.sl;
+            tracked.timestamp = slIso;
+            tracked.notes = `Stop Loss hit at ${tracked.sl} (${timeframeLabel}).`;
+
+            recordHitHistory({
+              id: `${tracked.id}-sl`,
+              side: tracked.side,
+              symbol: tracked.symbol,
+              entry: tracked.entry,
+              sl: tracked.sl,
+              tp: tracked.tp,
+              tp1: tracked.tp1,
+              tp2: tracked.tp2,
+              hitPrice: tracked.sl,
+              hitLevel: 'SL',
+              status: 'SL HIT',
+              market: tracked.market,
+              timeframe: tracked.timeframe,
+              timestamp: slIso,
+              notes: tracked.notes,
+            });
+
+            if (shouldDispatchTelegram) {
+              try {
+                await sendTelegramHtml(
+                  formatSignalAlertHtml({
+                    side: tracked.side,
+                    symbol: tracked.symbol,
+                    timeframe: tracked.timeframe,
+                    entry: tracked.entry,
+                    sl: tracked.sl,
+                    tp: tracked.tp,
+                    tp1: tracked.tp1,
+                    tp2: tracked.tp2,
+                    hitLevel: 'SL',
+                    hitPrice: tracked.sl,
+                    status: 'SL HIT',
+                  }),
+                );
+                tracked.alertedClose = true;
+                autoScanner.alertsSentCount += 1;
+                autoScanner.slHitsCount += 1;
+                autoScanner.lastDispatchError = null;
+              } catch (err) {
+                autoScanner.lastDispatchError =
+                  err instanceof Error ? err.message : 'Telegram SL alert failed.';
+              }
+            } else {
+              tracked.alertedClose = true;
+              autoScanner.slHitsCount += 1;
+            }
+          }
+
+          if (tracked.alertedClose || tracked.status === 'SL HIT' || tracked.status === 'TP 2 HIT') {
+            autoScanner.cooldownUntilEpoch.set(setupKey, latest.epoch + granularity * 2);
+          }
+        } else {
+          const cooldownUntil = autoScanner.cooldownUntilEpoch.get(setupKey) ?? 0;
+          if (latest.epoch < cooldownUntil) {
+            autoScanner.skippedChoppyCount += 1;
+            continue;
+          }
+
+          const closedCandles = candles.slice(0, -1);
+          const candidate = evaluateConfluenceSetup(s.code, closedCandles);
+          if (!candidate) {
+            autoScanner.skippedChoppyCount += 1;
+            continue;
+          }
+
+          const side: 'BUY' | 'SELL' = candidate.side;
+          const isBullish = side === 'BUY';
+          const effectiveAtrMult = Math.max(atrMult, 1.4);
+          const riskDist = atr * effectiveAtrMult;
+          const tp1Dist = riskDist * 1.2;
+          const tp2Dist = riskDist * Math.max(riskReward, 2.0);
+          const entryNum = latest.close;
+          const slNum = isBullish ? entryNum - riskDist : entryNum + riskDist;
+          const tp1Num = isBullish ? entryNum + tp1Dist : entryNum - tp1Dist;
+          const tp2Num = isBullish ? entryNum + tp2Dist : entryNum - tp2Dist;
+
+          tracked = {
+            id: `deriv-live-${s.code}-${granularity}-${latest.epoch}`,
+            code: s.code,
+            side,
+            symbol: s.symbol,
+            entry: entryNum.toFixed(s.decimals),
+            sl: slNum.toFixed(s.decimals),
+            tp: tp2Num.toFixed(s.decimals),
+            tp1: tp1Num.toFixed(s.decimals),
+            tp2: tp2Num.toFixed(s.decimals),
+            entryNum,
+            slNum,
+            tp1Num,
+            tp2Num,
+            status: 'OPEN',
+            market: s.code.startsWith('frx') ? 'Deriv FX & Metals' : 'Deriv Synthetics',
+            timeframe: timeframeLabel,
+            timestamp: new Date(latest.epoch * 1000).toISOString(),
+            notes: `${candidate.reason} · SL ${effectiveAtrMult.toFixed(1)}x ATR · TP1 1.2R / TP2 ${Math.max(riskReward, 2.0).toFixed(1)}R`,
+            alertedOpen: false,
+            alertedTp1: false,
+            alertedClose: false,
+            openedEpoch: latest.epoch,
+          };
+          autoScanner.trackedSetups.set(setupKey, tracked);
+
+          if (shouldDispatchTelegram) {
+            try {
+              await sendTelegramHtml(
+                formatSignalAlertHtml({
+                  side: tracked.side,
+                  symbol: tracked.symbol,
+                  timeframe: tracked.timeframe,
+                  entry: tracked.entry,
+                  sl: tracked.sl,
+                  tp: tracked.tp,
+                  tp1: tracked.tp1,
+                  tp2: tracked.tp2,
+                  status: tracked.status,
+                }),
+              );
+              tracked.alertedOpen = true;
+              autoScanner.alertsSentCount += 1;
+              autoScanner.lastDispatchError = null;
+            } catch (err) {
+              autoScanner.lastDispatchError =
+                err instanceof Error ? err.message : 'Telegram auto-dispatch failed.';
+            }
+          }
+        }
+
+        outputSignals.push({
+          id: tracked.id,
+          side: tracked.side,
+          symbol: tracked.symbol,
+          entry: tracked.entry,
+          sl: tracked.sl,
+          tp: tracked.tp,
+          tp1: tracked.tp1,
+          tp2: tracked.tp2,
+          hitPrice: tracked.hitPrice,
+          hitLevel: tracked.hitLevel,
+          status: tracked.status,
+          market: tracked.market,
+          timeframe: tracked.timeframe,
+          timestamp: tracked.timestamp,
+          notes: tracked.notes,
+        });
+      }
+
+      // Include recent real TP 1 / TP 2 / SL hit updates so closed outcomes stay visible
+      const existingIds = new Set(outputSignals.map((o) => String(o.id)));
+      const merged: Array<Record<string, unknown>> = [
+        ...autoScanner.hitHistory
+          .filter((h) => !existingIds.has(h.id))
+          .map((h) => ({ ...h })),
+        ...outputSignals,
+      ];
+
+      autoScanner.lastScanAt = new Date().toISOString();
+      return merged;
+    })().finally(() => {
+      activeScanPromise = null;
+    });
+
+    return activeScanPromise!;
+  }
+
+  // Server-side background automatic scan loop (every 20s)
+  setTimeout(() => {
+    if (autoScanner.enabled && !autoScanner.isScanning) {
+      autoScanner.isScanning = true;
+      scanDerivAndAutoDispatch()
+        .catch(() => {
+          // ignore startup background failure
+        })
+        .finally(() => {
+          autoScanner.isScanning = false;
+        });
+    }
+  }, 2500);
+
+  setInterval(() => {
+    if (!autoScanner.enabled || autoScanner.isScanning) return;
+    autoScanner.isScanning = true;
+    scanDerivAndAutoDispatch()
+      .catch(() => {
+        // ignore transient interval network error
+      })
+      .finally(() => {
+        autoScanner.isScanning = false;
+      });
+  }, autoScanner.intervalSeconds * 1000);
+
+  app.get('/api/auto-scanner/status', (_req, res) => {
+    res.json({
+      enabled: autoScanner.enabled,
+      intervalSeconds: autoScanner.intervalSeconds,
+      granularity: autoScanner.granularity,
+      lastScanAt: autoScanner.lastScanAt,
+      alertsSentCount: autoScanner.alertsSentCount,
+      tpHitsCount: autoScanner.tpHitsCount,
+      slHitsCount: autoScanner.slHitsCount,
+      skippedChoppyCount: autoScanner.skippedChoppyCount,
+      lastDispatchError: autoScanner.lastDispatchError,
+      derivConfigured: Boolean(
+        process.env.DERIV_API_TOKEN?.trim() && process.env.DERIV_APP_ID?.trim(),
+      ),
+      telegramConfigured: Boolean(
+        process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim(),
+      ),
+    });
+  });
+
+  app.post('/api/auto-scanner/toggle', (req, res) => {
+    const enabled = Boolean((req.body as { enabled?: unknown })?.enabled);
+    autoScanner.enabled = enabled;
+    res.json({
+      enabled: autoScanner.enabled,
+      intervalSeconds: autoScanner.intervalSeconds,
+      alertsSentCount: autoScanner.alertsSentCount,
+    });
+  });
+
+  app.post('/api/auto-scanner/run-now', async (req, res) => {
+    const body = (req.body ?? {}) as { granularity?: unknown; atrMult?: unknown; rr?: unknown };
+    const reqGran = Number(body.granularity);
+    if (ALLOWED_GRANULARITIES.has(reqGran)) {
+      autoScanner.granularity = reqGran;
+    }
+    try {
+      const signals = await scanDerivAndAutoDispatch({
+        granularity: autoScanner.granularity,
+        atrMult: Number.isFinite(Number(body.atrMult)) ? Number(body.atrMult) : undefined,
+        riskReward: Number.isFinite(Number(body.rr)) ? Number(body.rr) : undefined,
+      });
+      res.json({
+        signals,
+        fetchedAt: autoScanner.lastScanAt ?? new Date().toISOString(),
+        alertsSentCount: autoScanner.alertsSentCount,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to run automatic scan.',
+      });
+    }
+  });
+
+  app.get('/api/deriv/market-feed', async (req, res) => {
+    const rawGranularity = Number.parseInt(String(req.query.granularity ?? '300'), 10);
+    const granularity = ALLOWED_GRANULARITIES.has(rawGranularity) ? rawGranularity : 300;
+    autoScanner.granularity = granularity;
+
+    const rawAtrMult = Number.parseFloat(String(req.query.atrMult ?? '1'));
+    const atrMult = Number.isFinite(rawAtrMult) ? Math.min(Math.max(rawAtrMult, 0.5), 5.0) : 1.0;
+
+    const rawRr = Number.parseFloat(String(req.query.rr ?? '2'));
+    const riskReward = Number.isFinite(rawRr) ? Math.min(Math.max(rawRr, 0.5), 10.0) : 2.0;
+
+    try {
+      const signals = await scanDerivAndAutoDispatch({ granularity, atrMult, riskReward });
+      res.json({
+        signals,
+        fetchedAt: autoScanner.lastScanAt ?? new Date().toISOString(),
+        source: 'deriv-live-ws',
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to fetch live Deriv market feed.',
+      });
+    }
+  });
+
+  app.post('/api/telegram/send', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const symbol = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 64) : '';
+    const side = typeof body.side === 'string' ? body.side.trim().slice(0, 16) : '';
+    const entry = body.entry !== undefined ? String(body.entry).slice(0, 32) : '—';
+    const sl = body.sl !== undefined ? String(body.sl).slice(0, 32) : '—';
+    const tp = body.tp !== undefined ? String(body.tp).slice(0, 32) : '—';
+    const tp1 = body.tp1 !== undefined ? String(body.tp1).slice(0, 32) : undefined;
+    const tp2 = body.tp2 !== undefined ? String(body.tp2).slice(0, 32) : undefined;
+    const hitPrice = body.hitPrice !== undefined ? String(body.hitPrice).slice(0, 32) : undefined;
+    const hitLevel = typeof body.hitLevel === 'string' ? body.hitLevel.trim().slice(0, 16) : undefined;
+    const status = typeof body.status === 'string' ? body.status.trim().slice(0, 24) : 'OPEN';
+    const timeframe = typeof body.timeframe === 'string' ? body.timeframe.trim().slice(0, 16) : '';
+
+    if (!symbol || !side) {
+      res.status(400).json({ error: 'Signal symbol and side are required.' });
+      return;
+    }
+
+    try {
+      const result = await sendTelegramHtml(
+        formatSignalAlertHtml({
+          side,
+          symbol,
+          timeframe,
+          entry,
+          sl,
+          tp,
+          tp1,
+          tp2,
+          hitPrice,
+          hitLevel,
+          status,
+        }),
+      );
+      autoScanner.alertsSentCount += 1;
+      autoScanner.lastDispatchError = null;
+      res.json({
+        ok: true,
+        messageId: result.messageId,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to send Telegram alert.';
+      const statusCode = message.includes('Settings -> Secrets') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/telegram/test', async (_req, res) => {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
+
+    if (!botToken || !chatId) {
+      res.status(503).json({
+        error:
+          'Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Settings -> Secrets to test Telegram alerts.',
+      });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+    try {
+      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: [
+            '<b>SignalPulse Test Alert</b>',
+            'Telegram bot delivery from SignalPulse is active and ready for live signals &amp; SL/TP hit alerts.',
+          ].join('\n'),
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
+
+      const tgData = (await tgResponse.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { message_id?: number };
+      };
+
+      if (!tgResponse.ok || !tgData.ok) {
+        res.status(502).json({
+          error: tgData.description || `Telegram API returned HTTP ${tgResponse.status}`,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        messageId: tgData.result?.message_id ?? null,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to send test Telegram alert.',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/telegram/broadcast', async (req, res) => {
+    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
+    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
+
+    if (!botToken || !chatId) {
+      res.status(503).json({
+        error:
+          'Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in AI Studio Settings -> Secrets to deliver Telegram alerts.',
+      });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { signals?: unknown };
+    const list = Array.isArray(body.signals) ? body.signals.slice(0, 12) : [];
+    if (list.length === 0) {
+      res.status(400).json({ error: 'No signals provided to broadcast.' });
+      return;
+    }
+
+    const blocks = list
+      .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+      .map((s) =>
+        formatSignalAlertHtml({
+          symbol: String(s.symbol ?? '').slice(0, 64),
+          side: String(s.side ?? '').toUpperCase().slice(0, 16),
+          timeframe: s.timeframe ? String(s.timeframe).slice(0, 16) : undefined,
+          entry: String(s.entry ?? '—').slice(0, 32),
+          sl: String(s.sl ?? '—').slice(0, 32),
+          tp: String(s.tp ?? '—').slice(0, 32),
+          tp1: s.tp1 !== undefined ? String(s.tp1).slice(0, 32) : undefined,
+          tp2: s.tp2 !== undefined ? String(s.tp2).slice(0, 32) : undefined,
+          hitPrice: s.hitPrice !== undefined ? String(s.hitPrice).slice(0, 32) : undefined,
+          hitLevel: typeof s.hitLevel === 'string' ? s.hitLevel.slice(0, 16) : undefined,
+          status: String(s.status ?? 'OPEN').slice(0, 24),
+        }),
+      );
+
+    if (blocks.length === 0) {
+      res.status(400).json({ error: 'No valid signals to broadcast.' });
+      return;
+    }
+
+    const text = blocks.join('\n\n──────────\n\n');
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+
+    try {
+      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
+
+      const tgData = (await tgResponse.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { message_id?: number };
+      };
+
+      if (!tgResponse.ok || !tgData.ok) {
+        res.status(502).json({
+          error: tgData.description || `Telegram API returned HTTP ${tgResponse.status}`,
+        });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        sentCount: blocks.length,
+        messageId: tgData.result?.message_id ?? null,
+      });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Unable to send Telegram broadcast.',
+      });
+    } finally {
+      clearTimeout(timer);
+    }
   });
 
   app.get('/api/sample-feed', (_req, res) => {
     const now = Date.now();
     const sampleSignals = [
       {
-        id: 'sp-v75-01',
+        id: 'sp-boom500-01',
+        side: 'BUY',
+        symbol: 'Boom 500 Index',
+        entry: '6412',
+        sl: '6382',
+        tp1: '6435',
+        tp2: '6451',
+        tp: '6451',
+        status: 'OPEN',
+        market: 'Deriv Synthetics',
+        timeframe: 'M5',
+        timestamp: new Date(now - 2 * 60_000).toISOString(),
+        notes: 'Spike detector buy zone aligned on M5.',
+      },
+      {
+        id: 'sp-crash500-tp1',
+        side: 'SELL',
+        symbol: 'Crash 500 Index',
+        entry: '3072',
+        sl: '3088',
+        tp1: '3057',
+        tp2: '3050',
+        tp: '3050',
+        hitLevel: 'TP 1',
+        hitPrice: '3057',
+        status: 'TP 1 HIT',
+        market: 'Deriv Synthetics',
+        timeframe: 'M5',
+        timestamp: new Date(now - 7 * 60_000).toISOString(),
+        notes: 'First target reached cleanly.',
+      },
+      {
+        id: 'sp-crash500-tp2',
+        side: 'SELL',
+        symbol: 'Crash 500 Index',
+        entry: '3072',
+        sl: '3088',
+        tp1: '3057',
+        tp2: '3050',
+        tp: '3050',
+        hitLevel: 'TP 2',
+        hitPrice: '3050',
+        status: 'TP 2 HIT',
+        market: 'Deriv Synthetics',
+        timeframe: 'M5',
+        timestamp: new Date(now - 3 * 60_000).toISOString(),
+        notes: 'Full target hit.',
+      },
+      {
+        id: 'sp-crash1000-tp1',
+        side: 'SELL',
+        symbol: 'Crash 1000 Index',
+        entry: '5554',
+        sl: '5572',
+        tp1: '5537',
+        tp2: '5527',
+        tp: '5527',
+        hitLevel: 'TP 1',
+        hitPrice: '5537',
+        status: 'TP 1 HIT',
+        market: 'Deriv Synthetics',
+        timeframe: 'M15',
+        timestamp: new Date(now - 14 * 60_000).toISOString(),
+        notes: 'TP 1 reached on drop.',
+      },
+      {
+        id: 'sp-crash1000-tp2',
+        side: 'SELL',
+        symbol: 'Crash 1000 Index',
+        entry: '5554',
+        sl: '5572',
+        tp1: '5537',
+        tp2: '5527',
+        tp: '5527',
+        hitLevel: 'TP 2',
+        hitPrice: '5527',
+        status: 'TP 2 HIT',
+        market: 'Deriv Synthetics',
+        timeframe: 'M15',
+        timestamp: new Date(now - 5 * 60_000).toISOString(),
+        notes: 'TP 2 completed.',
+      },
+      {
+        id: 'sp-v75-06',
         side: 'BUY',
         symbol: 'Volatility 75 Index',
         entry: '248910.45',
         sl: '246400.00',
+        tp1: '251850.00',
+        tp2: '254800.00',
         tp: '254800.00',
         status: 'OPEN',
         market: 'Deriv Synthetics',
         timeframe: 'M15',
         timestamp: new Date(now - 8 * 60_000).toISOString(),
         notes: 'Break & retest above intraday demand zone.',
-      },
-      {
-        id: 'sp-xau-02',
-        side: 'SELL',
-        symbol: 'XAUUSD',
-        entry: '2648.50',
-        sl: '2656.20',
-        tp: '2632.00',
-        status: 'OPEN',
-        market: 'MT5 Metals',
-        timeframe: 'H1',
-        timestamp: new Date(now - 24 * 60_000).toISOString(),
-        notes: 'Liquidity sweep at London session high.',
-      },
-      {
-        id: 'sp-boom-03',
-        side: 'BUY',
-        symbol: 'Boom 1000 Index',
-        entry: '12845.10',
-        sl: '12810.00',
-        tp: '12920.00',
-        status: 'TP HIT',
-        market: 'Deriv Synthetics',
-        timeframe: 'M5',
-        timestamp: new Date(now - 75 * 60_000).toISOString(),
-        notes: 'Spike continuation captured on M5 structure.',
-      },
-      {
-        id: 'sp-eur-04',
-        side: 'BUY',
-        symbol: 'EURUSD',
-        entry: '1.08420',
-        sl: '1.08180',
-        tp: '1.08950',
-        status: 'OPEN',
-        market: 'MT5 Forex',
-        timeframe: 'H4',
-        timestamp: new Date(now - 110 * 60_000).toISOString(),
-        notes: 'Bullish order block alignment with DXY pullback.',
-      },
-      {
-        id: 'sp-crash-05',
-        side: 'SELL',
-        symbol: 'Crash 500 Index',
-        entry: '4192.80',
-        sl: '4215.00',
-        tp: '4135.00',
-        status: 'OPEN',
-        market: 'Deriv Synthetics',
-        timeframe: 'M15',
-        timestamp: new Date(now - 140 * 60_000).toISOString(),
-        notes: 'Supply zone rejection near daily resistance.',
-      },
-      {
-        id: 'sp-gbp-06',
-        side: 'SELL',
-        symbol: 'GBPUSD',
-        entry: '1.26740',
-        sl: '1.27050',
-        tp: '1.26100',
-        status: 'CLOSED',
-        market: 'MT5 Forex',
-        timeframe: 'H1',
-        timestamp: new Date(now - 240 * 60_000).toISOString(),
-        notes: 'Closed manually ahead of CPI release.',
       },
     ];
 

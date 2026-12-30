@@ -1,20 +1,35 @@
 import React, { useState } from 'react';
-import { X, Copy, Check, ArrowUpRight, ArrowDownRight } from 'lucide-react';
+import { X, Copy, Check, ArrowUpRight, ArrowDownRight, Send } from 'lucide-react';
 import type { TradingSignal } from '../types/signal';
-import { computeRiskReward, formatRelativeTime } from '../utils/url';
+import {
+  computeRiskReward,
+  formatMt5Timeframe,
+  formatRelativeTime,
+  formatSignalCardText,
+  resolveSignalTargets,
+} from '../utils/url';
 
 interface SignalDetailModalProps {
   signal: TradingSignal | null;
+  sendingTelegram: boolean;
+  onSendTelegram: (signal: TradingSignal) => void;
   onClose: () => void;
 }
 
-export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, onClose }) => {
+export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({
+  signal,
+  sendingTelegram,
+  onSendTelegram,
+  onClose,
+}) => {
   const [copiedField, setCopiedField] = useState<string | null>(null);
 
   if (!signal) return null;
 
   const isBuy = signal.side.toUpperCase().includes('BUY') || signal.side.toUpperCase().includes('CALL');
-  const rrRatio = computeRiskReward(signal.entry, signal.sl, signal.tp);
+  const targets = resolveSignalTargets(signal);
+  const rrRatio = computeRiskReward(signal.entry, signal.sl, targets.tp2);
+  const tfLabel = formatMt5Timeframe(signal.timeframe);
 
   const copyValue = async (key: string, value: string) => {
     try {
@@ -26,7 +41,23 @@ export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, on
     }
   };
 
-  const fullSummary = `${signal.side} ${signal.symbol} | Entry: ${signal.entry} | SL: ${signal.sl} | TP: ${signal.tp} | Status: ${signal.status}`;
+  const fullSummary = formatSignalCardText(signal);
+
+  const rows = [
+    { key: 'entry', label: 'Entry Price', val: String(signal.entry), tone: 'text-slate-900' },
+    { key: 'tp1', label: 'TP 1', val: targets.tp1, tone: 'text-[#198754]' },
+    { key: 'tp2', label: 'TP 2', val: targets.tp2, tone: 'text-[#198754]' },
+    { key: 'sl', label: 'SL', val: String(signal.sl), tone: 'text-red-600' },
+  ];
+
+  if (signal.hitPrice !== undefined) {
+    rows.push({
+      key: 'hit',
+      label: signal.hitLevel ? `${signal.hitLevel} Hit Price` : 'Hit Price',
+      val: String(signal.hitPrice),
+      tone: 'text-[#0F3560]',
+    });
+  }
 
   return (
     <div
@@ -40,10 +71,10 @@ export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, on
           <div>
             <div className="flex items-center gap-2 text-xs text-slate-500">
               <span>{signal.market || 'Live Relay'}</span>
-              {signal.timeframe && (
+              {tfLabel && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>{signal.timeframe}</span>
+                  <span>{tfLabel}</span>
                 </>
               )}
               {signal.timestamp && (
@@ -77,13 +108,19 @@ export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, on
         </div>
 
         <div className="p-6 space-y-4">
+          {/* Exact Telegram Message Preview */}
+          <div className="bg-[#F3F5F8] border border-slate-200 rounded-2xl p-4">
+            <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wide mb-2">
+              Telegram Message Format
+            </p>
+            <pre className="font-sans text-[15px] leading-snug text-slate-900 whitespace-pre-wrap">
+              {fullSummary}
+            </pre>
+          </div>
+
           <div className="divide-y divide-slate-200 border border-slate-200 rounded-xl overflow-hidden">
-            {[
-              { key: 'entry', label: 'Entry Price', val: String(signal.entry), tone: 'text-slate-900' },
-              { key: 'sl', label: 'Stop Loss (SL)', val: String(signal.sl), tone: 'text-red-600' },
-              { key: 'tp', label: 'Take Profit (TP)', val: String(signal.tp), tone: 'text-[#198754]' },
-            ].map((row) => (
-              <div key={row.key} className="flex items-center justify-between px-4 py-3 bg-white">
+            {rows.map((row) => (
+              <div key={row.key} className="flex items-center justify-between px-4 py-2.5 bg-white">
                 <span className="text-sm font-medium text-slate-600">{row.label}</span>
                 <div className="flex items-center gap-2.5">
                   <span className={`text-sm font-mono font-semibold tabular-nums ${row.tone}`}>
@@ -93,7 +130,7 @@ export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, on
                     type="button"
                     onClick={() => copyValue(row.key, row.val)}
                     aria-label={`Copy ${row.label}`}
-                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
+                    className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
                   >
                     {copiedField === row.key ? (
                       <Check className="w-4 h-4 text-[#198754]" />
@@ -117,20 +154,24 @@ export const SignalDetailModal: React.FC<SignalDetailModalProps> = ({ signal, on
             )}
           </div>
 
-          {signal.notes && (
-            <p className="text-sm text-slate-600 leading-relaxed bg-[#F3F5F8] p-3.5 rounded-xl border border-slate-200">
-              {signal.notes}
-            </p>
-          )}
-
-          <div className="flex items-center justify-end gap-3 pt-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2">
             <button
               type="button"
               onClick={() => copyValue('all', fullSummary)}
-              className="w-full min-h-[44px] px-5 py-2.5 rounded-xl bg-[#0F3560] text-white text-sm font-semibold hover:bg-[#0B2849] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#0F3560] text-white text-sm font-semibold hover:bg-[#0B2849] transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
             >
               {copiedField === 'all' ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-              {copiedField === 'all' ? 'Signal Copied' : 'Copy Full MT5 Setup'}
+              {copiedField === 'all' ? 'Copied' : 'Copy Signal Text'}
+            </button>
+
+            <button
+              type="button"
+              disabled={sendingTelegram}
+              onClick={() => onSendTelegram(signal)}
+              className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#198754] text-white text-sm font-semibold hover:bg-[#157347] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+              {sendingTelegram ? 'Sending...' : 'Send to Telegram'}
             </button>
           </div>
         </div>

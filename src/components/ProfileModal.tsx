@@ -1,36 +1,72 @@
-import React from 'react';
-import { X, Settings, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { AppSettings } from '../types/signal';
+import React, { useState } from 'react';
+import { X, CheckCircle2, AlertCircle, RefreshCw, Send } from 'lucide-react';
+import type { FeedSourceMode, IntegrationsStatus } from '../types/signal';
 
 interface ProfileModalProps {
   isOpen: boolean;
-  settings: AppSettings;
-  isSampleActive: boolean;
+  feedMode: FeedSourceMode;
+  integrations: IntegrationsStatus;
+  testingTelegram: boolean;
   onClose: () => void;
-  onOpenSettings: () => void;
+  onLoadDerivFeed: () => void;
+  onTestTelegram: () => void;
+  onRefreshStatus: () => Promise<void>;
 }
-
-const SAMPLE_SCHEMA = `[
-  {
-    "side": "BUY",
-    "symbol": "Volatility 75 Index",
-    "entry": "248910.45",
-    "sl": "246400.00",
-    "tp": "254800.00",
-    "status": "OPEN"
-  }
-]`;
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   isOpen,
-  settings,
-  isSampleActive,
+  feedMode,
+  integrations,
+  testingTelegram,
   onClose,
-  onOpenSettings,
+  onLoadDerivFeed,
+  onTestTelegram,
+  onRefreshStatus,
 }) => {
+  const [checkingAccount, setCheckingAccount] = useState(false);
+  const [refreshingStatus, setRefreshingStatus] = useState(false);
+  const [accountMessage, setAccountMessage] = useState<string | null>(null);
+  const [accountOk, setAccountOk] = useState<boolean | null>(null);
+
   if (!isOpen) return null;
 
-  const hasCustomUrl = Boolean(settings.feedUrl.trim());
+  const handleCheckDerivAccount = async () => {
+    setCheckingAccount(true);
+    setAccountMessage(null);
+    setAccountOk(null);
+    try {
+      const res = await fetch('/api/deriv/account');
+      const data = (await res.json()) as {
+        connected?: boolean;
+        error?: string;
+        accounts?: unknown;
+      };
+      if (!res.ok || !data.connected) {
+        setAccountOk(false);
+        setAccountMessage(data.error || `HTTP ${res.status}`);
+      } else {
+        const count = Array.isArray(data.accounts) ? data.accounts.length : 1;
+        setAccountOk(true);
+        setAccountMessage(`Deriv account connected (${count} account profile${count === 1 ? '' : 's'} verified).`);
+      }
+    } catch (err) {
+      setAccountOk(false);
+      setAccountMessage(err instanceof Error ? err.message : 'Unable to reach Deriv account endpoint.');
+    } finally {
+      setCheckingAccount(false);
+    }
+  };
+
+  const handleRefreshSecretsStatus = async () => {
+    setRefreshingStatus(true);
+    try {
+      await onRefreshStatus();
+    } finally {
+      setRefreshingStatus(false);
+    }
+  };
+
+  const needsSecrets = !integrations.derivConfigured || !integrations.telegramConfigured;
 
   return (
     <div
@@ -43,16 +79,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
           <div>
             <h2 id="profile-modal-title" className="text-lg font-bold text-slate-900">
-              Account &amp; Feeds
+              Deriv &amp; Telegram Connection
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              MT5 / Deriv JSON relay profile and supported payload format.
+              Server-side credentials keep your tokens protected outside the browser.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close profile"
+            aria-label="Close account status"
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
@@ -60,57 +96,112 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         </div>
 
         <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
-          <div className="p-4 rounded-xl border border-slate-200 bg-[#F3F5F8] space-y-2.5">
+          <div className="p-4 rounded-xl border border-slate-200 bg-[#F3F5F8] space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Feed Connection</span>
-              {hasCustomUrl ? (
+              <span className="text-xs font-semibold text-slate-500">Active Signal Source</span>
+              {feedMode === 'deriv' ? (
                 <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#198754]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Custom HTTPS URL Configured
-                </span>
-              ) : isSampleActive ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D6EFD]">
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Sample MT5 Feed Loaded
+                  Deriv Live Market
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
-                  <AlertCircle className="w-3.5 h-3.5" />
-                  Not Configured
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D6EFD]">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  Sample MT5 Feed
                 </span>
               )}
             </div>
 
-            <div className="text-xs font-mono text-slate-700 break-all">
-              {settings.feedUrl || (isSampleActive ? '/api/sample-feed (Sample Preview)' : 'Configure your MT5/relay feed URL in Settings.')}
+            <div className="pt-2.5 border-t border-slate-200 space-y-2">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">Deriv API Secrets</span>
+                {integrations.derivConfigured ? (
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#198754]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Configured
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    Missing in AI Studio Secrets
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-semibold text-slate-700">Telegram Bot Secrets</span>
+                {integrations.telegramConfigured ? (
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#198754]">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Configured
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    Missing in AI Studio Secrets
+                  </span>
+                )}
+              </div>
             </div>
 
-            <div className="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-600">
-              <div className="truncate">
-                <span className="font-semibold text-slate-800">Telegram:</span> {settings.telegramUrl}
-              </div>
-              <div className="truncate">
-                <span className="font-semibold text-slate-800">Portal:</span> {settings.websiteUrl}
-              </div>
-              <div className="truncate sm:col-span-2">
-                <span className="font-semibold text-slate-800">Contact:</span>{' '}
-                {settings.phoneNumber || 'Not set'}
-              </div>
+            <div className="pt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleRefreshSecretsStatus}
+                disabled={refreshingStatus}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshingStatus ? 'animate-spin' : ''}`} />
+                {refreshingStatus ? 'Refreshing...' : 'Check Secrets'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCheckDerivAccount}
+                disabled={checkingAccount}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingAccount ? 'animate-spin' : ''}`} />
+                {checkingAccount ? 'Checking...' : 'Verify Deriv Account'}
+              </button>
+              <button
+                type="button"
+                onClick={onTestTelegram}
+                disabled={testingTelegram}
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0D6EFD] text-white text-xs font-semibold hover:bg-[#0B5ED7] disabled:opacity-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {testingTelegram ? 'Sending...' : 'Test Telegram'}
+              </button>
             </div>
+
+            {accountMessage && (
+              <p
+                className={`text-xs font-medium leading-relaxed ${
+                  accountOk ? 'text-[#198754]' : 'text-red-700'
+                }`}
+              >
+                {accountMessage}
+              </p>
+            )}
           </div>
 
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 mb-1.5">
-              Expected JSON Relay Schema
-            </h3>
-            <p className="text-xs text-slate-600 mb-2.5 leading-relaxed">
-              Your endpoint can return either a JSON array or an object containing a{' '}
-              <code className="font-mono text-slate-800">signals</code> array with the fields below.
-            </p>
-            <pre className="p-3.5 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono overflow-x-auto leading-relaxed">
-              {SAMPLE_SCHEMA}
-            </pre>
-          </div>
+          {needsSecrets && (
+            <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 space-y-2">
+              <h3 className="text-sm font-bold text-amber-950">
+                Where to add your tokens &amp; Telegram ID
+              </h3>
+              <p className="text-xs text-amber-900 leading-relaxed">
+                For security, API keys and bot tokens are not entered inside the web page. Open the{' '}
+                <strong>Secrets</strong> panel in your AI Studio workspace (<strong>Settings → Secrets</strong>) and add these four environment variables:
+              </p>
+              <ul className="text-xs font-mono text-amber-950 space-y-1 pt-1">
+                <li>TELEGRAM_BOT_TOKEN</li>
+                <li>TELEGRAM_CHAT_ID</li>
+                <li>DERIV_API_TOKEN</li>
+                <li>DERIV_APP_ID</li>
+              </ul>
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
             <button
@@ -124,12 +215,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               type="button"
               onClick={() => {
                 onClose();
-                onOpenSettings();
+                onLoadDerivFeed();
               }}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#0F3560] text-white text-sm font-semibold hover:bg-[#0B2849] transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#198754] text-white text-sm font-semibold hover:bg-[#157347] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Settings className="w-4 h-4" />
-              Edit Feed Settings
+              Sync Deriv Live
             </button>
           </div>
         </div>

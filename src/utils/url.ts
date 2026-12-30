@@ -52,3 +52,103 @@ export function computeRiskReward(
   const ratio = reward / risk;
   return `1:${ratio.toFixed(2)}`;
 }
+
+export function formatMt5Timeframe(tf?: string): string {
+  if (!tf) return '';
+  const cleaned = tf.trim().toLowerCase();
+  const map: Record<string, string> = {
+    '1m': 'M1',
+    '5m': 'M5',
+    '15m': 'M15',
+    '30m': 'M30',
+    '1h': 'H1',
+    '4h': 'H4',
+    '1d': 'D1',
+  };
+  return map[cleaned] ?? tf.trim().toUpperCase();
+}
+
+export function formatTelegramTime(iso?: string): string {
+  if (!iso) return '';
+  const timeMs = Date.parse(iso);
+  if (Number.isNaN(timeMs)) return '';
+  const d = new Date(timeMs);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
+export function formatSideTitle(side: string): string {
+  const upper = side.toUpperCase();
+  if (upper.includes('SELL') || upper.includes('PUT')) return 'Sell';
+  if (upper.includes('BUY') || upper.includes('CALL')) return 'Buy';
+  return side;
+}
+
+export function resolveSignalTargets(signal: {
+  entry: string | number;
+  tp: string | number;
+  tp1?: string | number;
+  tp2?: string | number;
+}): { tp1: string; tp2: string } {
+  if (signal.tp1 !== undefined && signal.tp2 !== undefined) {
+    return { tp1: String(signal.tp1), tp2: String(signal.tp2) };
+  }
+  const entryNum = Number(signal.entry);
+  const tpNum = Number(signal.tp);
+  if (Number.isFinite(entryNum) && Number.isFinite(tpNum)) {
+    const tpStr = String(signal.tp);
+    const decMatch = tpStr.match(/\.(\d+)/);
+    const decimals = decMatch ? decMatch[1].length : 2;
+    const mid = (entryNum + tpNum) / 2;
+    return {
+      tp1: signal.tp1 !== undefined ? String(signal.tp1) : mid.toFixed(decimals),
+      tp2: signal.tp2 !== undefined ? String(signal.tp2) : String(signal.tp),
+    };
+  }
+  return {
+    tp1: signal.tp1 !== undefined ? String(signal.tp1) : String(signal.tp),
+    tp2: signal.tp2 !== undefined ? String(signal.tp2) : String(signal.tp),
+  };
+}
+
+export function formatSignalCardText(signal: {
+  side: string;
+  symbol: string;
+  timeframe?: string;
+  entry: string | number;
+  sl: string | number;
+  tp: string | number;
+  tp1?: string | number;
+  tp2?: string | number;
+  hitPrice?: string | number;
+  hitLevel?: string;
+  status: string;
+}): string {
+  const upperStatus = String(signal.status ?? '').toUpperCase();
+  const isTp1 = upperStatus.includes('TP 1') || upperStatus.includes('TP1');
+  const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
+  const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
+  const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+
+  const targets = resolveSignalTargets(signal);
+
+  if (isTpHit) {
+    const levelLabel = signal.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
+    const hitPrice = signal.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
+    return ['Successful Signal', signal.symbol, `${levelLabel} Hit`, `@ ${hitPrice}`].join('\n');
+  }
+
+  if (isSlHit) {
+    const hitPrice = signal.hitPrice ?? signal.sl;
+    return ['Signal Update', signal.symbol, 'SL Hit', `@ ${hitPrice}`].join('\n');
+  }
+
+  const lines = ['SIGNALPULSE', `  ${formatSideTitle(signal.side)}`, `  ${signal.symbol}`];
+  const tf = formatMt5Timeframe(signal.timeframe);
+  if (tf) lines.push(`  ${tf}`);
+  lines.push(`  TP 1: ${targets.tp1}`);
+  lines.push(`  TP 2: ${targets.tp2}`);
+  lines.push(`⚪ SL: ${signal.sl}`);
+  return lines.join('\n');
+}
