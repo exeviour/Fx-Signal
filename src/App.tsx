@@ -46,7 +46,7 @@ type ActiveTab = 'signals' | 'desk';
 interface LivePopupAlert {
   id: string;
   title: string;
-  body: string;
+  body?: string;
   tone: 'profit' | 'sl' | 'open';
   signal: TradingSignal;
 }
@@ -111,7 +111,6 @@ function buildSignalPopup(signal: TradingSignal): LivePopupAlert {
     return {
       id: `${signal.id}:${upperStatus}`,
       title: `${signal.symbol} in Profits 🔥🔥`,
-      body: `${sideLabel} · ${tf} · 🎯 TP 1: ${targets.tp1}`,
       tone: 'profit',
       signal,
     };
@@ -185,14 +184,15 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [livePopup]);
 
-  const fireBrowserNotification = useCallback((title: string, body: string, tag?: string) => {
+  const fireBrowserNotification = useCallback((title: string, body?: string, tag?: string) => {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const options: NotificationOptions = {
+      tag,
+      icon: '/pwa-192x192.png',
+      ...(body ? { body } : {}),
+    };
     try {
-      const notif = new Notification(title, {
-        body,
-        tag,
-        icon: '/pwa-192x192.png',
-      });
+      const notif = new Notification(title, options);
       notif.onclick = () => {
         window.focus();
         notif.close();
@@ -200,7 +200,7 @@ export default function App() {
     } catch {
       if ('serviceWorker' in navigator) {
         void navigator.serviceWorker.ready
-          .then((reg) => reg.showNotification(title, { body, tag, icon: '/pwa-192x192.png' }))
+          .then((reg) => reg.showNotification(title, options))
           .catch(() => {});
       }
     }
@@ -1039,16 +1039,18 @@ export default function App() {
               setSelectedSignal(livePopup.signal);
               setLivePopup(null);
             }}
-            className="flex-1 text-left min-w-0 cursor-pointer"
+            className="flex-1 text-left min-w-0 cursor-pointer self-center"
           >
             <p className="text-sm font-display font-bold leading-snug">{livePopup.title}</p>
-            <p
-              className={`text-xs font-mono mt-0.5 truncate ${
-                livePopup.tone === 'open' ? 'text-slate-600' : 'text-slate-200'
-              }`}
-            >
-              {livePopup.body}
-            </p>
+            {livePopup.body && (
+              <p
+                className={`text-xs font-mono mt-0.5 truncate ${
+                  livePopup.tone === 'open' ? 'text-slate-600' : 'text-slate-200'
+                }`}
+              >
+                {livePopup.body}
+              </p>
+            )}
           </button>
           <button
             type="button"

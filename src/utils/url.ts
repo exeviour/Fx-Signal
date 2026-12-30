@@ -137,10 +137,7 @@ export function formatSignalCardText(signal: {
   const sideTitle = formatSideTitle(signal.side);
 
   if (isInProfit) {
-    const lines = [`${signal.symbol} in Profits 🔥🔥`];
-    lines.push(tf ? `📶 ${sideTitle} · 🕛 ${tf}` : `📶 ${sideTitle}`);
-    lines.push(`🎯 TP 1: ${targets.tp1}`);
-    return lines.join('\n');
+    return `${signal.symbol} in Profits 🔥🔥`;
   }
 
   if (isTpHit) {

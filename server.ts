@@ -834,14 +834,7 @@ async function startServer() {
           : sig.side;
 
     if (isInProfit) {
-      const lines = [`<b>${escapeTelegramHtml(sig.symbol)} in Profits 🔥🔥</b>`];
-      lines.push(
-        tf
-          ? `📶 ${escapeTelegramHtml(sideTitle)} · 🕛 ${escapeTelegramHtml(tf)}`
-          : `📶 ${escapeTelegramHtml(sideTitle)}`,
-      );
-      lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
-      return lines.join('\n');
+      return `<b>${escapeTelegramHtml(sig.symbol)} in Profits 🔥🔥</b>`;
     }
 
     if (isTpHit) {
