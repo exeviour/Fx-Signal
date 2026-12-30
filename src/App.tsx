@@ -17,7 +17,7 @@ import type {
   SignalFeedResponse,
   TradingSignal,
 } from './types/signal';
-import { formatRelativeTime, resolveSignalTargets } from './utils/url';
+import { formatRelativeTime, readJsonSafe, resolveSignalTargets } from './utils/url';
 import { SignalsView } from './components/SignalsView';
 import { ProfileModal } from './components/ProfileModal';
 import { SignalDetailModal } from './components/SignalDetailModal';
@@ -114,7 +114,7 @@ export default function App() {
         }
 
         const res = await fetch(endpoint);
-        const body = (await res.json()) as Partial<SignalFeedResponse> & { error?: string };
+        const body = await readJsonSafe<Partial<SignalFeedResponse> & { error?: string }>(res);
 
         if (!res.ok) {
           throw new Error(body.error || `HTTP ${res.status}`);
@@ -196,7 +196,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(signal),
       });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -220,7 +220,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ signals: targetSignals }),
       });
-      const data = (await res.json()) as { ok?: boolean; sentCount?: number; error?: string };
+      const data = await readJsonSafe<{ ok?: boolean; sentCount?: number; error?: string }>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -236,7 +236,7 @@ export default function App() {
     setTestingTelegram(true);
     try {
       const res = await fetch('/api/telegram/test', { method: 'POST' });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = await readJsonSafe<{ ok?: boolean; error?: string }>(res);
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
@@ -361,8 +361,9 @@ export default function App() {
               Add <code className="font-mono font-semibold">TELEGRAM_BOT_TOKEN</code>,{' '}
               <code className="font-mono font-semibold">TELEGRAM_CHAT_ID</code>,{' '}
               <code className="font-mono font-semibold">DERIV_API_TOKEN</code>, and{' '}
-              <code className="font-mono font-semibold">DERIV_APP_ID</code> in AI Studio{' '}
-              <strong>Settings → Secrets</strong> so tokens stay securely on the server.
+              <code className="font-mono font-semibold">DERIV_APP_ID</code> in{' '}
+              <strong>AI Studio → Settings → Secrets</strong> (or{' '}
+              <strong>Vercel → Settings → Environment Variables</strong>, then redeploy).
             </p>
             <button
               type="button"

@@ -1,0 +1,5 @@
+import type { ApiReq, ApiRes } from './_lib.ts';
+
+export default function handler(_req: ApiReq, res: ApiRes) {
+  res.status(200).json({ ok: true });
+}

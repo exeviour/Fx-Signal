@@ -152,3 +152,17 @@ export function formatSignalCardText(signal: {
   lines.push(`⚪ SL: ${signal.sl}`);
   return lines.join('\n');
 }
+
+export async function readJsonSafe<T>(response: Response): Promise<T> {
+  const text = await response.text();
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    if (response.status === 404 || text.includes('The page could not be found')) {
+      throw new Error(
+        'Backend API endpoint not found (404). Push the latest GitHub commit with vercel.json and /api/* functions, or use your AI Studio Publish URL.',
+      );
+    }
+    throw new Error(`Server returned HTTP ${response.status} with non-JSON response.`);
+  }
+}

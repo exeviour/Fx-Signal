@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { X, CheckCircle2, AlertCircle, RefreshCw, Send } from 'lucide-react';
 import type { FeedSourceMode, IntegrationsStatus } from '../types/signal';
+import { readJsonSafe } from '../utils/url';
 
 interface ProfileModalProps {
   isOpen: boolean;
@@ -36,11 +37,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setAccountOk(null);
     try {
       const res = await fetch('/api/deriv/account');
-      const data = (await res.json()) as {
+      const data = await readJsonSafe<{
         connected?: boolean;
         error?: string;
         accounts?: unknown;
-      };
+      }>(res);
       if (!res.ok || !data.connected) {
         setAccountOk(false);
         setAccountMessage(data.error || `HTTP ${res.status}`);
@@ -123,7 +124,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 ) : (
                   <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
                     <AlertCircle className="w-3.5 h-3.5" />
-                    Missing in AI Studio Secrets
+                    Missing in Host Secrets
                   </span>
                 )}
               </div>
@@ -138,7 +139,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 ) : (
                   <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
                     <AlertCircle className="w-3.5 h-3.5" />
-                    Missing in AI Studio Secrets
+                    Missing in Host Secrets
                   </span>
                 )}
               </div>
@@ -191,9 +192,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 Where to add your tokens &amp; Telegram ID
               </h3>
               <p className="text-xs text-amber-900 leading-relaxed">
-                For security, API keys and bot tokens are not entered inside the web page. Open the{' '}
-                <strong>Secrets</strong> panel in your AI Studio workspace (<strong>Settings → Secrets</strong>) and add these four environment variables:
+                For security, API keys and bot tokens are never entered inside the installed app page. Add these four environment variables on your host:
               </p>
+              <ul className="text-xs text-amber-950 space-y-1 pt-0.5 list-disc list-inside">
+                <li>
+                  <strong>AI Studio:</strong> Settings → Secrets → Apply changes
+                </li>
+                <li>
+                  <strong>Vercel:</strong> Project Settings → Environment Variables → Save →{' '}
+                  <strong>Redeploy</strong>
+                </li>
+              </ul>
               <ul className="text-xs font-mono text-amber-950 space-y-1 pt-1">
                 <li>TELEGRAM_BOT_TOKEN</li>
                 <li>TELEGRAM_CHAT_ID</li>
