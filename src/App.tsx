@@ -26,7 +26,7 @@ import {
   resolveSignalTargets,
 } from './utils/url';
 import { SignalsView } from './components/SignalsView';
-import { ProfileModal } from './components/ProfileModal';
+import { ProfileModal, type AccountModalTab } from './components/ProfileModal';
 import { SignalDetailModal } from './components/SignalDetailModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -60,7 +60,13 @@ export default function App() {
   const [autoStatus, setAutoStatus] = useState<AutoScannerStatus | null>(null);
 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
+  const [accountModalTab, setAccountModalTab] = useState<AccountModalTab>('connections');
   const [selectedSignal, setSelectedSignal] = useState<TradingSignal | null>(null);
+
+  const openAccountModal = useCallback((tab: AccountModalTab = 'connections') => {
+    setAccountModalTab(tab);
+    setIsProfileOpen(true);
+  }, []);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -339,10 +345,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setIsProfileOpen(true)}
+              onClick={() => openAccountModal('connections')}
               className="py-1.5 border-b-2 border-transparent hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Connections
+              Account
             </button>
           </nav>
 
@@ -378,7 +384,7 @@ export default function App() {
             </p>
             <button
               type="button"
-              onClick={() => setIsProfileOpen(true)}
+              onClick={() => openAccountModal('connections')}
               className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-900 text-white text-xs font-semibold hover:bg-amber-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
             >
               Connection Guide
@@ -652,22 +658,22 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setIsProfileOpen(true)}
+                    onClick={() => openAccountModal('connections')}
                     className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800 transition-colors cursor-pointer"
                   >
                     Verify Deriv Account
                   </button>
                   <button
                     type="button"
-                    onClick={handleLoadDerivFeed}
+                    onClick={() => openAccountModal('contact')}
                     className="min-h-[44px] px-4 py-2 rounded-xl bg-[#0F3560] text-white hover:bg-[#0B2849] text-xs font-semibold transition-colors cursor-pointer"
                   >
-                    Switch to Deriv Live
+                    Get in Touch
                   </button>
                   <button
                     type="button"
                     onClick={handleLoadSampleFeed}
-                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer"
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer sm:col-span-2"
                   >
                     Preview Sample Feed
                   </button>
@@ -729,7 +735,7 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setIsProfileOpen(true)}
+          onClick={() => openAccountModal('connections')}
           className="flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium text-slate-500 cursor-pointer"
         >
           <User className="w-5 h-5 mb-0.5" />
@@ -740,6 +746,7 @@ export default function App() {
       {/* Modals */}
       <ProfileModal
         isOpen={isProfileOpen}
+        initialTab={accountModalTab}
         feedMode={feedMode}
         integrations={integrations}
         testingTelegram={testingTelegram}
