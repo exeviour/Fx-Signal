@@ -151,13 +151,16 @@ export function formatSignalCardText(signal: {
     return ['❌ SL Triggered', `📊 ${signal.symbol}`, `SL Hit @ ${hitPrice}`].join('\n');
   }
 
-  const lines = ['🔔 SIGNALPULSE', '', `📊 ${signal.symbol}`];
-  if (tf) lines.push(`🕛 ${tf}`);
-  lines.push(`📶 ${sideTitle}`);
+  const upperSide = String(signal.side ?? '').toUpperCase();
+  const sideEmoji = upperSide.includes('SELL') || upperSide.includes('PUT') ? '📈' : '📉';
+
+  const lines = ['🔔SIGNALPULSE', '', `🔮${signal.symbol}`];
+  if (tf) lines.push(`🕛${tf}`);
+  lines.push(`${sideEmoji}${sideTitle}`);
   lines.push('');
-  lines.push(`🎯 TP 1: ${targets.tp1}`);
-  lines.push(`🎯 TP 2: ${targets.tp2}`);
-  lines.push(`❌ SL: ${signal.sl}`);
+  lines.push(`🧪TP 1: ${targets.tp1}`);
+  lines.push(`🧪TP 2: ${targets.tp2}`);
+  lines.push(`🦠SL: ${signal.sl}`);
   return lines.join('\n');
 }
 

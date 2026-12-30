@@ -225,17 +225,20 @@ export function formatSignalAlertHtml(sig: {
     ].join('\n');
   }
 
+  const isSell = upperSide.includes('SELL') || upperSide.includes('PUT');
+  const sideEmoji = isSell ? '📈' : '📉';
+
   const lines = [
-    '🔔 <b>SIGNALPULSE</b>',
+    '🔔<b>SIGNALPULSE</b>',
     '',
-    `📊 ${escapeTelegramHtml(sig.symbol)}`,
+    `🔮${escapeTelegramHtml(sig.symbol)}`,
   ];
-  if (tf) lines.push(`🕛 ${escapeTelegramHtml(tf)}`);
-  lines.push(`📶 ${escapeTelegramHtml(sideTitle)}`);
+  if (tf) lines.push(`🕛${escapeTelegramHtml(tf)}`);
+  lines.push(`${sideEmoji}${escapeTelegramHtml(sideTitle)}`);
   lines.push('');
-  lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
-  lines.push(`🎯 TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
-  lines.push(`❌ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
+  lines.push(`🧪TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+  lines.push(`🧪TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
+  lines.push(`🦠SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
   return lines.join('\n');
 }
 

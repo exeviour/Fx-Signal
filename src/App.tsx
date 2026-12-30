@@ -51,23 +51,34 @@ interface LivePopupAlert {
   signal: TradingSignal;
 }
 
-const TELEGRAM_DISPATCH_STORAGE_KEY = 'sp_telegram_dispatched_v1';
+const TELEGRAM_DISPATCH_STORAGE_KEY = 'sp_telegram_dispatched_v2';
+const OPEN_RELAY_COOLDOWN_MS = 30 * 60_000;
+const STATUS_RELAY_TTL_MS = 6 * 60 * 60_000;
 
-function loadDispatchedKeys(): Set<string> {
+function loadDispatchedMap(): Map<string, number> {
+  const now = Date.now();
+  const map = new Map<string, number>();
   try {
     const raw = localStorage.getItem(TELEGRAM_DISPATCH_STORAGE_KEY);
-    if (!raw) return new Set();
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+    if (!raw) return map;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (parsed && typeof parsed === 'object') {
+      for (const [key, exp] of Object.entries(parsed)) {
+        if (typeof exp === 'number' && exp > now) {
+          map.set(key, exp);
+        }
+      }
+    }
   } catch {
-    return new Set();
+    // Ignore parse errors
   }
+  return map;
 }
 
-function saveDispatchedKeys(keys: Set<string>) {
+function saveDispatchedMap(map: Map<string, number>) {
   try {
-    const list = Array.from(keys).slice(-200);
-    localStorage.setItem(TELEGRAM_DISPATCH_STORAGE_KEY, JSON.stringify(list));
+    const entries = Array.from(map.entries()).slice(-200);
+    localStorage.setItem(TELEGRAM_DISPATCH_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
   } catch {
     // Ignore storage quota errors
   }
@@ -116,10 +127,13 @@ function buildSignalPopup(signal: TradingSignal): LivePopupAlert {
     };
   }
 
+  const upperSide = String(signal.side ?? '').toUpperCase();
+  const sideEmoji = upperSide.includes('SELL') || upperSide.includes('PUT') ? '📈' : '📉';
+
   return {
     id: `${signal.id}:${upperStatus}`,
-    title: `🔔 ${signal.symbol} (${tf} ${sideLabel})`,
-    body: `🎯 TP 1: ${targets.tp1} · 🎯 TP 2: ${targets.tp2} · ❌ SL: ${signal.sl}`,
+    title: `🔔SIGNALPULSE · 🔮${signal.symbol}`,
+    body: `🕛${tf} · ${sideEmoji}${sideLabel} · 🧪TP 1: ${targets.tp1} · 🧪TP 2: ${targets.tp2} · 🦠SL: ${signal.sl}`,
     tone: 'open',
     signal,
   };
@@ -319,12 +333,13 @@ export default function App() {
         const nextMap = new Map<string, string>();
         const alertsToPop: LivePopupAlert[] = [];
         const signalsForClientTelegram: TradingSignal[] = [];
-        const dispatchedKeys = loadDispatchedKeys();
+        const dispatchedMap = loadDispatchedMap();
         const shouldClientRelayTelegram =
           targetMode === 'deriv' &&
           statusSnapshot.autoStatus?.serverManaged === false &&
           cfg.autoSendTelegram &&
           statusSnapshot.integrations.telegramConfigured;
+        const nowMs = Date.now();
 
         for (const sig of loaded) {
           const upperStatus = String(sig.status ?? '').toUpperCase();
@@ -349,8 +364,16 @@ export default function App() {
 
           if (shouldClientRelayTelegram) {
             const dispatchKey = `${sig.id}:${upperStatus}`;
-            if (!dispatchedKeys.has(dispatchKey) && (isMilestone || wasInitialized)) {
-              dispatchedKeys.add(dispatchKey);
+            const openGuardKey = `open:${sig.symbol}:${sig.timeframe || ''}:${sig.side}`;
+            const alreadySentStatus = (dispatchedMap.get(dispatchKey) ?? 0) > nowMs;
+            const recentlySentOpen =
+              upperStatus === 'OPEN' && (dispatchedMap.get(openGuardKey) ?? 0) > nowMs;
+
+            if (!alreadySentStatus && !recentlySentOpen && (isMilestone || wasInitialized)) {
+              dispatchedMap.set(dispatchKey, nowMs + STATUS_RELAY_TTL_MS);
+              if (upperStatus === 'OPEN') {
+                dispatchedMap.set(openGuardKey, nowMs + OPEN_RELAY_COOLDOWN_MS);
+              }
               signalsForClientTelegram.push(sig);
             }
           }
@@ -368,12 +391,12 @@ export default function App() {
         }
 
         if (signalsForClientTelegram.length > 0) {
-          saveDispatchedKeys(dispatchedKeys);
+          saveDispatchedMap(dispatchedMap);
           for (const sig of signalsForClientTelegram.slice(0, 3)) {
             void fetch('/api/telegram/send', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(sig),
+              body: JSON.stringify({ ...sig, auto: true }),
             }).catch(() => {});
           }
         }

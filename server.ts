@@ -518,6 +518,8 @@ async function startServer() {
     notes: string;
   }
 
+  const SCANNER_STATE_FILE = '/tmp/signalpulse-scanner-state.json';
+
   const autoScanner = {
     enabled: true,
     granularity: 300,
@@ -533,8 +535,92 @@ async function startServer() {
     isScanning: false,
     trackedSetups: new Map<string, TrackedSignalState>(),
     cooldownUntilEpoch: new Map<string, number>(),
+    sentOpenAtMs: new Map<string, number>(),
+    sentAlertKeys: new Map<string, number>(),
     hitHistory: [] as HitEventRecord[],
   };
+
+  function pruneExpiredDedups(nowMs = Date.now()) {
+    for (const [k, exp] of autoScanner.sentOpenAtMs.entries()) {
+      if (exp <= nowMs) autoScanner.sentOpenAtMs.delete(k);
+    }
+    for (const [k, exp] of autoScanner.sentAlertKeys.entries()) {
+      if (exp <= nowMs) autoScanner.sentAlertKeys.delete(k);
+    }
+  }
+
+  function loadPersistedScannerState() {
+    const nowMs = Date.now();
+    try {
+      if (!fs.existsSync(SCANNER_STATE_FILE)) return;
+      const raw = fs.readFileSync(SCANNER_STATE_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as {
+        alertsSentCount?: number;
+        tpHitsCount?: number;
+        slHitsCount?: number;
+        trackedSetups?: Array<[string, TrackedSignalState]>;
+        cooldownUntilEpoch?: Array<[string, number]>;
+        sentOpenAtMs?: Array<[string, number]>;
+        sentAlertKeys?: Array<[string, number]>;
+        hitHistory?: HitEventRecord[];
+      };
+      if (typeof parsed.alertsSentCount === 'number') autoScanner.alertsSentCount = parsed.alertsSentCount;
+      if (typeof parsed.tpHitsCount === 'number') autoScanner.tpHitsCount = parsed.tpHitsCount;
+      if (typeof parsed.slHitsCount === 'number') autoScanner.slHitsCount = parsed.slHitsCount;
+      if (Array.isArray(parsed.trackedSetups)) {
+        const minEpoch = Math.floor(nowMs / 1000) - 12 * 3600;
+        for (const [k, v] of parsed.trackedSetups) {
+          if (v && typeof v.openedEpoch === 'number' && v.openedEpoch >= minEpoch) {
+            autoScanner.trackedSetups.set(k, v);
+          }
+        }
+      }
+      if (Array.isArray(parsed.cooldownUntilEpoch)) {
+        const nowEpoch = Math.floor(nowMs / 1000);
+        for (const [k, expEpoch] of parsed.cooldownUntilEpoch) {
+          if (typeof expEpoch === 'number' && expEpoch > nowEpoch) {
+            autoScanner.cooldownUntilEpoch.set(k, expEpoch);
+          }
+        }
+      }
+      if (Array.isArray(parsed.sentOpenAtMs)) {
+        for (const [k, exp] of parsed.sentOpenAtMs) {
+          if (typeof exp === 'number' && exp > nowMs) autoScanner.sentOpenAtMs.set(k, exp);
+        }
+      }
+      if (Array.isArray(parsed.sentAlertKeys)) {
+        for (const [k, exp] of parsed.sentAlertKeys) {
+          if (typeof exp === 'number' && exp > nowMs) autoScanner.sentAlertKeys.set(k, exp);
+        }
+      }
+      if (Array.isArray(parsed.hitHistory)) {
+        autoScanner.hitHistory = parsed.hitHistory.slice(0, 24);
+      }
+    } catch {
+      // Ignore corrupt or unavailable temp state file
+    }
+  }
+
+  function persistScannerState() {
+    pruneExpiredDedups();
+    try {
+      const payload = {
+        alertsSentCount: autoScanner.alertsSentCount,
+        tpHitsCount: autoScanner.tpHitsCount,
+        slHitsCount: autoScanner.slHitsCount,
+        trackedSetups: Array.from(autoScanner.trackedSetups.entries()),
+        cooldownUntilEpoch: Array.from(autoScanner.cooldownUntilEpoch.entries()),
+        sentOpenAtMs: Array.from(autoScanner.sentOpenAtMs.entries()).slice(-200),
+        sentAlertKeys: Array.from(autoScanner.sentAlertKeys.entries()).slice(-400),
+        hitHistory: autoScanner.hitHistory.slice(0, 24),
+      };
+      fs.writeFileSync(SCANNER_STATE_FILE, JSON.stringify(payload), 'utf8');
+    } catch {
+      // Ignore write error in read-only environments
+    }
+  }
+
+  loadPersistedScannerState();
 
   function computeEma(values: number[], period: number): number {
     if (values.length === 0) return 0;
@@ -856,19 +942,22 @@ async function startServer() {
       ].join('\n');
     }
 
+    const isSell = upperSide.includes('SELL') || upperSide.includes('PUT');
+    const sideEmoji = isSell ? '📈' : '📉';
+
     const lines = [
-      '🔔 <b>SIGNALPULSE</b>',
+      '🔔<b>SIGNALPULSE</b>',
       '',
-      `📊 ${escapeTelegramHtml(sig.symbol)}`,
+      `🔮${escapeTelegramHtml(sig.symbol)}`,
     ];
     if (tf) {
-      lines.push(`🕛 ${escapeTelegramHtml(tf)}`);
+      lines.push(`🕛${escapeTelegramHtml(tf)}`);
     }
-    lines.push(`📶 ${escapeTelegramHtml(sideTitle)}`);
+    lines.push(`${sideEmoji}${escapeTelegramHtml(sideTitle)}`);
     lines.push('');
-    lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
-    lines.push(`🎯 TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
-    lines.push(`❌ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
+    lines.push(`🧪TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+    lines.push(`🧪TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
+    lines.push(`🦠SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
     return lines.join('\n');
   }
 
@@ -991,7 +1080,9 @@ async function startServer() {
             tracked.timestamp = profitIso;
             tracked.notes = `${tracked.symbol} running in profits (${timeframeLabel}).`;
 
-            if (shouldDispatchTelegram) {
+            const inProfitKey = `${tracked.id}:IN PROFITS`;
+            const alreadySentInProfit = (autoScanner.sentAlertKeys.get(inProfitKey) ?? 0) > Date.now();
+            if (shouldDispatchTelegram && !alreadySentInProfit) {
               try {
                 await sendTelegramHtml(
                   formatSignalAlertHtml({
@@ -1008,6 +1099,7 @@ async function startServer() {
                     status: 'IN PROFITS',
                   }),
                 );
+                autoScanner.sentAlertKeys.set(inProfitKey, Date.now() + 6 * 3600_000);
                 tracked.alertedInProfit = true;
                 autoScanner.alertsSentCount += 1;
                 autoScanner.lastDispatchError = null;
@@ -1046,7 +1138,9 @@ async function startServer() {
               notes: tracked.notes,
             });
 
-            if (shouldDispatchTelegram) {
+            const tp1Key = `${tracked.id}:TP 1 HIT`;
+            const alreadySentTp1 = (autoScanner.sentAlertKeys.get(tp1Key) ?? 0) > Date.now();
+            if (shouldDispatchTelegram && !alreadySentTp1) {
               try {
                 await sendTelegramHtml(
                   formatSignalAlertHtml({
@@ -1063,6 +1157,7 @@ async function startServer() {
                     status: 'TP 1 HIT',
                   }),
                 );
+                autoScanner.sentAlertKeys.set(tp1Key, Date.now() + 6 * 3600_000);
                 tracked.alertedTp1 = true;
                 autoScanner.alertsSentCount += 1;
                 autoScanner.tpHitsCount += 1;
@@ -1073,7 +1168,7 @@ async function startServer() {
               }
             } else {
               tracked.alertedTp1 = true;
-              autoScanner.tpHitsCount += 1;
+              if (!alreadySentTp1) autoScanner.tpHitsCount += 1;
             }
           }
 
@@ -1103,7 +1198,9 @@ async function startServer() {
               notes: tracked.notes,
             });
 
-            if (shouldDispatchTelegram) {
+            const tp2Key = `${tracked.id}:TP 2 HIT`;
+            const alreadySentTp2 = (autoScanner.sentAlertKeys.get(tp2Key) ?? 0) > Date.now();
+            if (shouldDispatchTelegram && !alreadySentTp2) {
               try {
                 await sendTelegramHtml(
                   formatSignalAlertHtml({
@@ -1120,6 +1217,7 @@ async function startServer() {
                     status: 'TP 2 HIT',
                   }),
                 );
+                autoScanner.sentAlertKeys.set(tp2Key, Date.now() + 6 * 3600_000);
                 tracked.alertedClose = true;
                 autoScanner.alertsSentCount += 1;
                 autoScanner.tpHitsCount += 1;
@@ -1130,7 +1228,7 @@ async function startServer() {
               }
             } else {
               tracked.alertedClose = true;
-              autoScanner.tpHitsCount += 1;
+              if (!alreadySentTp2) autoScanner.tpHitsCount += 1;
             }
           } else if (sawSl && !tracked.alertedClose) {
             const slIso = new Date(slEpoch * 1000).toISOString();
@@ -1158,7 +1256,9 @@ async function startServer() {
               notes: tracked.notes,
             });
 
-            if (shouldDispatchTelegram) {
+            const slKey = `${tracked.id}:SL HIT`;
+            const alreadySentSl = (autoScanner.sentAlertKeys.get(slKey) ?? 0) > Date.now();
+            if (shouldDispatchTelegram && !alreadySentSl) {
               try {
                 await sendTelegramHtml(
                   formatSignalAlertHtml({
@@ -1175,6 +1275,7 @@ async function startServer() {
                     status: 'SL HIT',
                   }),
                 );
+                autoScanner.sentAlertKeys.set(slKey, Date.now() + 6 * 3600_000);
                 tracked.alertedClose = true;
                 autoScanner.alertsSentCount += 1;
                 autoScanner.slHitsCount += 1;
@@ -1185,7 +1286,7 @@ async function startServer() {
               }
             } else {
               tracked.alertedClose = true;
-              autoScanner.slHitsCount += 1;
+              if (!alreadySentSl) autoScanner.slHitsCount += 1;
             }
           }
 
@@ -1206,19 +1307,35 @@ async function startServer() {
             continue;
           }
 
+          // Anchor setup to the first closed candle in the unbroken confluence streak
+          // so entry, TP 1, TP 2, and SL remain deterministic and never duplicate across ticks/restarts.
+          let entrySliceLen = closedCandles.length;
+          const maxLookback = Math.min(8, closedCandles.length - 30);
+          for (let step = 1; step <= maxLookback; step += 1) {
+            const prevCandles = closedCandles.slice(0, closedCandles.length - step);
+            const prevCandidate = evaluateConfluenceSetup(s.code, prevCandles);
+            if (prevCandidate && prevCandidate.side === candidate.side) {
+              entrySliceLen = prevCandles.length;
+            } else {
+              break;
+            }
+          }
+
+          const entryBar = closedCandles[entrySliceLen - 1];
           const side: 'BUY' | 'SELL' = candidate.side;
           const isBullish = side === 'BUY';
           const effectiveAtrMult = Math.max(atrMult, 1.4);
           const riskDist = atr * effectiveAtrMult;
           const tp1Dist = riskDist * 1.2;
           const tp2Dist = riskDist * Math.max(riskReward, 2.0);
-          const entryNum = latest.close;
+          const entryNum = entryBar.close;
           const slNum = isBullish ? entryNum - riskDist : entryNum + riskDist;
           const tp1Num = isBullish ? entryNum + tp1Dist : entryNum - tp1Dist;
           const tp2Num = isBullish ? entryNum + tp2Dist : entryNum - tp2Dist;
+          const setupId = `deriv-live-${s.code}-${granularity}-${entryBar.epoch}`;
 
           tracked = {
-            id: `deriv-live-${s.code}-${granularity}-${latest.epoch}`,
+            id: setupId,
             code: s.code,
             side,
             symbol: s.symbol,
@@ -1234,17 +1351,25 @@ async function startServer() {
             status: 'OPEN',
             market: s.code.startsWith('frx') ? 'Deriv FX & Metals' : 'Deriv Synthetics',
             timeframe: timeframeLabel,
-            timestamp: new Date(latest.epoch * 1000).toISOString(),
+            timestamp: new Date(entryBar.epoch * 1000).toISOString(),
             notes: `${candidate.reason} · SL ${effectiveAtrMult.toFixed(1)}x ATR · TP1 1.2R / TP2 ${Math.max(riskReward, 2.0).toFixed(1)}R`,
             alertedOpen: false,
             alertedInProfit: false,
             alertedTp1: false,
             alertedClose: false,
-            openedEpoch: latest.epoch,
+            openedEpoch: entryBar.epoch,
           };
           autoScanner.trackedSetups.set(setupKey, tracked);
 
-          if (shouldDispatchTelegram) {
+          const openSignalKey = `${tracked.id}:OPEN`;
+          const openSymbolGuardKey = `${tracked.symbol}:${tracked.timeframe}:${tracked.side}`;
+          const nowMs = Date.now();
+          const openCooldownMs = Math.max(granularity * 6, 1800) * 1000;
+          const alreadyDispatchedOpen =
+            (autoScanner.sentAlertKeys.get(openSignalKey) ?? 0) > nowMs ||
+            (autoScanner.sentOpenAtMs.get(openSymbolGuardKey) ?? 0) > nowMs;
+
+          if (shouldDispatchTelegram && !alreadyDispatchedOpen) {
             try {
               await sendTelegramHtml(
                 formatSignalAlertHtml({
@@ -1259,6 +1384,8 @@ async function startServer() {
                   status: tracked.status,
                 }),
               );
+              autoScanner.sentAlertKeys.set(openSignalKey, nowMs + 6 * 3600_000);
+              autoScanner.sentOpenAtMs.set(openSymbolGuardKey, nowMs + openCooldownMs);
               tracked.alertedOpen = true;
               autoScanner.alertsSentCount += 1;
               autoScanner.lastDispatchError = null;
@@ -1266,6 +1393,8 @@ async function startServer() {
               autoScanner.lastDispatchError =
                 err instanceof Error ? err.message : 'Telegram auto-dispatch failed.';
             }
+          } else if (alreadyDispatchedOpen) {
+            tracked.alertedOpen = true;
           }
         }
 
@@ -1298,6 +1427,7 @@ async function startServer() {
       ];
 
       autoScanner.lastScanAt = new Date().toISOString();
+      persistScannerState();
       return merged;
     })().finally(() => {
       activeScanPromise = null;
@@ -1425,10 +1555,30 @@ async function startServer() {
     const hitLevel = typeof body.hitLevel === 'string' ? body.hitLevel.trim().slice(0, 16) : undefined;
     const status = typeof body.status === 'string' ? body.status.trim().slice(0, 24) : 'OPEN';
     const timeframe = typeof body.timeframe === 'string' ? body.timeframe.trim().slice(0, 16) : '';
+    const signalId = typeof body.id === 'string' ? body.id.trim().slice(0, 128) : '';
+    const isAuto = body.auto === true;
 
     if (!symbol || !side) {
       res.status(400).json({ error: 'Signal symbol and side are required.' });
       return;
+    }
+
+    if (isAuto) {
+      pruneExpiredDedups();
+      const nowMs = Date.now();
+      const upperStatus = status.toUpperCase();
+      const idKey = signalId ? `${signalId}:${upperStatus}` : '';
+      const openGuardKey = `${symbol}:${timeframe}:${side}`;
+      const isDuplicate =
+        (idKey && (autoScanner.sentAlertKeys.get(idKey) ?? 0) > nowMs) ||
+        (upperStatus === 'OPEN' && (autoScanner.sentOpenAtMs.get(openGuardKey) ?? 0) > nowMs);
+      if (isDuplicate) {
+        res.json({ ok: true, deduplicated: true });
+        return;
+      }
+      if (idKey) autoScanner.sentAlertKeys.set(idKey, nowMs + 6 * 3600_000);
+      if (upperStatus === 'OPEN') autoScanner.sentOpenAtMs.set(openGuardKey, nowMs + 30 * 60_000);
+      persistScannerState();
     }
 
     try {
@@ -1449,6 +1599,7 @@ async function startServer() {
       );
       autoScanner.alertsSentCount += 1;
       autoScanner.lastDispatchError = null;
+      persistScannerState();
       res.json({
         ok: true,
         messageId: result.messageId,
