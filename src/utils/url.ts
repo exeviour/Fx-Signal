@@ -130,26 +130,37 @@ export function formatSignalCardText(signal: {
   const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
   const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
   const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+  const isInProfit = upperStatus.includes('IN PROFIT');
 
   const targets = resolveSignalTargets(signal);
+  const tf = formatMt5Timeframe(signal.timeframe);
+  const sideTitle = formatSideTitle(signal.side);
+
+  if (isInProfit) {
+    const lines = [`${signal.symbol} in Profits 🔥🔥`];
+    lines.push(tf ? `📶 ${sideTitle} · 🕛 ${tf}` : `📶 ${sideTitle}`);
+    lines.push(`🎯 TP 1: ${targets.tp1}`);
+    return lines.join('\n');
+  }
 
   if (isTpHit) {
     const levelLabel = signal.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
     const hitPrice = signal.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
-    return ['Successful Signal', signal.symbol, `${levelLabel} Hit`, `@ ${hitPrice}`].join('\n');
+    return ['🎯 Successful Signal', `📊 ${signal.symbol}`, `${levelLabel} Hit @ ${hitPrice}`].join('\n');
   }
 
   if (isSlHit) {
     const hitPrice = signal.hitPrice ?? signal.sl;
-    return ['Signal Update', signal.symbol, 'SL Hit', `@ ${hitPrice}`].join('\n');
+    return ['❌ SL Triggered', `📊 ${signal.symbol}`, `SL Hit @ ${hitPrice}`].join('\n');
   }
 
-  const lines = ['SIGNALPULSE', `  ${formatSideTitle(signal.side)}`, `  ${signal.symbol}`];
-  const tf = formatMt5Timeframe(signal.timeframe);
-  if (tf) lines.push(`  ${tf}`);
-  lines.push(`  TP 1: ${targets.tp1}`);
-  lines.push(`  TP 2: ${targets.tp2}`);
-  lines.push(`⚪ SL: ${signal.sl}`);
+  const lines = ['🔔 SIGNALPULSE', '', `📊 ${signal.symbol}`];
+  if (tf) lines.push(`🕛 ${tf}`);
+  lines.push(`📶 ${sideTitle}`);
+  lines.push('');
+  lines.push(`🎯 TP 1: ${targets.tp1}`);
+  lines.push(`🎯 TP 2: ${targets.tp2}`);
+  lines.push(`❌ SL: ${signal.sl}`);
   return lines.join('\n');
 }
 

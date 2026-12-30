@@ -270,9 +270,10 @@ export default function App() {
       const u = String(s.side ?? '').toUpperCase();
       return u.includes('SELL') || u.includes('PUT');
     }).length;
-    const openCount = signals.filter((s) =>
-      String(s.status ?? '').toUpperCase().includes('OPEN'),
-    ).length;
+    const openCount = signals.filter((s) => {
+      const u = String(s.status ?? '').toUpperCase();
+      return u.includes('OPEN') || u.includes('IN PROFIT');
+    }).length;
     return { buyCount, sellCount, openCount, total: signals.length };
   }, [signals]);
 

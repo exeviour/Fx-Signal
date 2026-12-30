@@ -99,17 +99,21 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
         (sideFilter === 'SELL' && (upperSide.includes('SELL') || upperSide.includes('PUT')));
 
       const upperStatus = String(s.status ?? '').toUpperCase();
+      const isActiveStatus = upperStatus.includes('OPEN') || upperStatus.includes('IN PROFIT');
       const matchesStatus =
         statusFilter === 'ALL' ||
-        (statusFilter === 'OPEN' && upperStatus.includes('OPEN')) ||
-        (statusFilter === 'CLOSED' && !upperStatus.includes('OPEN'));
+        (statusFilter === 'OPEN' && isActiveStatus) ||
+        (statusFilter === 'CLOSED' && !isActiveStatus);
 
       return matchesSearch && matchesSide && matchesStatus;
     });
   }, [signals, searchQuery, sideFilter, statusFilter]);
 
   const stats = useMemo(() => {
-    const openCount = signals.filter((s) => String(s.status ?? '').toUpperCase().includes('OPEN')).length;
+    const openCount = signals.filter((s) => {
+      const u = String(s.status ?? '').toUpperCase();
+      return u.includes('OPEN') || u.includes('IN PROFIT');
+    }).length;
     const buyCount = signals.filter((s) => {
       const u = String(s.side ?? '').toUpperCase();
       return u.includes('BUY') || u.includes('CALL');
@@ -458,6 +462,7 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
                   const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
                   const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
                   const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+                  const isInProfit = upperStatus.includes('IN PROFIT');
                   const upperSide = String(signal.side ?? '').toUpperCase();
                   const isBuy = upperSide.includes('BUY') || upperSide.includes('CALL');
                   const isSending = sendingSignalId === signal.id;
@@ -518,7 +523,7 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
                         </h2>
                         <span
                           className={`text-xs font-semibold whitespace-nowrap shrink-0 ${
-                            isTpHit
+                            isTpHit || isInProfit
                               ? 'text-[#198754]'
                               : isSlHit
                               ? 'text-red-600'
@@ -529,6 +534,8 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
                             ? `Successful · ${hitLevel} Hit`
                             : isSlHit
                             ? 'Closed · SL Hit'
+                            : isInProfit
+                            ? 'In Profits 🔥🔥'
                             : 'Active Setup'}
                         </span>
                       </div>

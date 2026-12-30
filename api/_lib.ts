@@ -190,28 +190,9 @@ export function formatSignalAlertHtml(sig: {
   const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
   const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
   const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+  const isInProfit = upperStatus.includes('IN PROFIT');
   const targets = resolveTargets(sig);
-
-  if (isTpHit) {
-    const level = sig.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
-    const price = sig.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
-    return [
-      '<b>Successful Signal</b>',
-      escapeTelegramHtml(sig.symbol),
-      `${escapeTelegramHtml(level)} Hit`,
-      `@ <code>${escapeTelegramHtml(String(price))}</code>`,
-    ].join('\n');
-  }
-
-  if (isSlHit) {
-    const price = sig.hitPrice ?? sig.sl;
-    return [
-      '<b>SL Triggered</b>',
-      escapeTelegramHtml(sig.symbol),
-      'SL Hit',
-      `@ <code>${escapeTelegramHtml(String(price))}</code>`,
-    ].join('\n');
-  }
+  const tf = toMt5TfLabel(sig.timeframe);
 
   const upperSide = sig.side.toUpperCase();
   const sideTitle =
@@ -221,16 +202,47 @@ export function formatSignalAlertHtml(sig: {
         ? 'Buy'
         : sig.side;
 
+  if (isInProfit) {
+    const lines = [`<b>${escapeTelegramHtml(sig.symbol)} in Profits 🔥🔥</b>`];
+    lines.push(
+      tf
+        ? `📶 ${escapeTelegramHtml(sideTitle)} · 🕛 ${escapeTelegramHtml(tf)}`
+        : `📶 ${escapeTelegramHtml(sideTitle)}`,
+    );
+    lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+    return lines.join('\n');
+  }
+
+  if (isTpHit) {
+    const level = sig.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
+    const price = sig.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
+    return [
+      '🎯 <b>Successful Signal</b>',
+      `📊 ${escapeTelegramHtml(sig.symbol)}`,
+      `${escapeTelegramHtml(level)} Hit @ <code>${escapeTelegramHtml(String(price))}</code>`,
+    ].join('\n');
+  }
+
+  if (isSlHit) {
+    const price = sig.hitPrice ?? sig.sl;
+    return [
+      '❌ <b>SL Triggered</b>',
+      `📊 ${escapeTelegramHtml(sig.symbol)}`,
+      `SL Hit @ <code>${escapeTelegramHtml(String(price))}</code>`,
+    ].join('\n');
+  }
+
   const lines = [
-    '<b>SIGNALPULSE</b>',
-    `  ${escapeTelegramHtml(sideTitle)}`,
-    `  ${escapeTelegramHtml(sig.symbol)}`,
+    '🔔 <b>SIGNALPULSE</b>',
+    '',
+    `📊 ${escapeTelegramHtml(sig.symbol)}`,
   ];
-  const tf = toMt5TfLabel(sig.timeframe);
-  if (tf) lines.push(`  ${escapeTelegramHtml(tf)}`);
-  lines.push(`  TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
-  lines.push(`  TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
-  lines.push(`⚪ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
+  if (tf) lines.push(`🕛 ${escapeTelegramHtml(tf)}`);
+  lines.push(`📶 ${escapeTelegramHtml(sideTitle)}`);
+  lines.push('');
+  lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+  lines.push(`🎯 TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
+  lines.push(`❌ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
   return lines.join('\n');
 }
 

@@ -488,12 +488,13 @@ async function startServer() {
     tp2Num: number;
     hitPrice?: string;
     hitLevel?: string;
-    status: 'OPEN' | 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
+    status: 'OPEN' | 'IN PROFITS' | 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
     market: string;
     timeframe: string;
     timestamp: string;
     notes: string;
     alertedOpen: boolean;
+    alertedInProfit: boolean;
     alertedTp1: boolean;
     alertedClose: boolean;
     openedEpoch: number;
@@ -510,7 +511,7 @@ async function startServer() {
     tp2: string;
     hitPrice: string;
     hitLevel: string;
-    status: 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
+    status: 'IN PROFITS' | 'TP 1 HIT' | 'TP 2 HIT' | 'SL HIT';
     market: string;
     timeframe: string;
     timestamp: string;
@@ -820,28 +821,9 @@ async function startServer() {
     const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
     const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
     const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+    const isInProfit = upperStatus.includes('IN PROFIT');
     const targets = resolveServerTargets(sig);
-
-    if (isTpHit) {
-      const level = sig.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
-      const price = sig.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
-      return [
-        '<b>Successful Signal</b>',
-        escapeTelegramHtml(sig.symbol),
-        `${escapeTelegramHtml(level)} Hit`,
-        `@ <code>${escapeTelegramHtml(String(price))}</code>`,
-      ].join('\n');
-    }
-
-    if (isSlHit) {
-      const price = sig.hitPrice ?? sig.sl;
-      return [
-        '<b>SL Triggered</b>',
-        escapeTelegramHtml(sig.symbol),
-        'SL Hit',
-        `@ <code>${escapeTelegramHtml(String(price))}</code>`,
-      ].join('\n');
-    }
+    const tf = toMt5TfLabel(sig.timeframe);
 
     const upperSide = sig.side.toUpperCase();
     const sideTitle =
@@ -851,18 +833,49 @@ async function startServer() {
           ? 'Buy'
           : sig.side;
 
-    const lines = [
-      '<b>SIGNALPULSE</b>',
-      `  ${escapeTelegramHtml(sideTitle)}`,
-      `  ${escapeTelegramHtml(sig.symbol)}`,
-    ];
-    const tf = toMt5TfLabel(sig.timeframe);
-    if (tf) {
-      lines.push(`  ${escapeTelegramHtml(tf)}`);
+    if (isInProfit) {
+      const lines = [`<b>${escapeTelegramHtml(sig.symbol)} in Profits 🔥🔥</b>`];
+      lines.push(
+        tf
+          ? `📶 ${escapeTelegramHtml(sideTitle)} · 🕛 ${escapeTelegramHtml(tf)}`
+          : `📶 ${escapeTelegramHtml(sideTitle)}`,
+      );
+      lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+      return lines.join('\n');
     }
-    lines.push(`  TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
-    lines.push(`  TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
-    lines.push(`⚪ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
+
+    if (isTpHit) {
+      const level = sig.hitLevel || (isTp1 ? 'TP 1' : isTp2 ? 'TP 2' : 'TP 1');
+      const price = sig.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
+      return [
+        '🎯 <b>Successful Signal</b>',
+        `📊 ${escapeTelegramHtml(sig.symbol)}`,
+        `${escapeTelegramHtml(level)} Hit @ <code>${escapeTelegramHtml(String(price))}</code>`,
+      ].join('\n');
+    }
+
+    if (isSlHit) {
+      const price = sig.hitPrice ?? sig.sl;
+      return [
+        '❌ <b>SL Triggered</b>',
+        `📊 ${escapeTelegramHtml(sig.symbol)}`,
+        `SL Hit @ <code>${escapeTelegramHtml(String(price))}</code>`,
+      ].join('\n');
+    }
+
+    const lines = [
+      '🔔 <b>SIGNALPULSE</b>',
+      '',
+      `📊 ${escapeTelegramHtml(sig.symbol)}`,
+    ];
+    if (tf) {
+      lines.push(`🕛 ${escapeTelegramHtml(tf)}`);
+    }
+    lines.push(`📶 ${escapeTelegramHtml(sideTitle)}`);
+    lines.push('');
+    lines.push(`🎯 TP 1: <code>${escapeTelegramHtml(targets.tp1)}</code>`);
+    lines.push(`🎯 TP 2: <code>${escapeTelegramHtml(targets.tp2)}</code>`);
+    lines.push(`❌ SL: <code>${escapeTelegramHtml(String(sig.sl))}</code>`);
     return lines.join('\n');
   }
 
@@ -926,18 +939,31 @@ async function startServer() {
         const setupKey = `${s.code}:${granularity}`;
         let tracked = autoScanner.trackedSetups.get(setupKey);
 
-        if (tracked && (tracked.status === 'OPEN' || tracked.status === 'TP 1 HIT')) {
+        if (
+          tracked &&
+          (tracked.status === 'OPEN' || tracked.status === 'IN PROFITS' || tracked.status === 'TP 1 HIT')
+        ) {
           const candlesSinceOpen = candles.filter((c) => c.epoch >= tracked!.openedEpoch);
           const checkSet = candlesSinceOpen.length > 0 ? candlesSinceOpen : [latest];
 
+          const profitThresholdDist = Math.abs(tracked.tp1Num - tracked.entryNum) * 0.45;
+          const profitTargetNum =
+            tracked.side === 'BUY'
+              ? tracked.entryNum + profitThresholdDist
+              : tracked.entryNum - profitThresholdDist;
+
+          let sawInProfit = false;
           let sawTp1 = false;
           let sawTp2 = false;
           let sawSl = false;
+          let inProfitEpoch = latest.epoch;
           let tp1Epoch = latest.epoch;
           let tp2Epoch = latest.epoch;
           let slEpoch = latest.epoch;
 
           for (const c of checkSet) {
+            const cInProfit =
+              tracked.side === 'BUY' ? c.high >= profitTargetNum : c.low <= profitTargetNum;
             const cTp2 =
               tracked.side === 'BUY' ? c.high >= tracked.tp2Num : c.low <= tracked.tp2Num;
             const cTp1 =
@@ -945,6 +971,10 @@ async function startServer() {
             const cSl =
               tracked.side === 'BUY' ? c.low <= tracked.slNum : c.high >= tracked.slNum;
 
+            if (cInProfit && !sawInProfit) {
+              sawInProfit = true;
+              inProfitEpoch = c.epoch;
+            }
             if (cTp1 && !sawTp1) {
               sawTp1 = true;
               tp1Epoch = c.epoch;
@@ -956,6 +986,44 @@ async function startServer() {
             if (cSl && !sawSl) {
               sawSl = true;
               slEpoch = c.epoch;
+            }
+          }
+
+          if (sawInProfit && !sawTp1 && !sawSl && !tracked.alertedInProfit) {
+            const profitIso = new Date(inProfitEpoch * 1000).toISOString();
+            const profitPriceStr = profitTargetNum.toFixed(s.decimals);
+            tracked.status = 'IN PROFITS';
+            tracked.hitLevel = 'In Profits';
+            tracked.hitPrice = profitPriceStr;
+            tracked.timestamp = profitIso;
+            tracked.notes = `${tracked.symbol} running in profits (${timeframeLabel}).`;
+
+            if (shouldDispatchTelegram) {
+              try {
+                await sendTelegramHtml(
+                  formatSignalAlertHtml({
+                    side: tracked.side,
+                    symbol: tracked.symbol,
+                    timeframe: tracked.timeframe,
+                    entry: tracked.entry,
+                    sl: tracked.sl,
+                    tp: tracked.tp,
+                    tp1: tracked.tp1,
+                    tp2: tracked.tp2,
+                    hitLevel: 'In Profits',
+                    hitPrice: profitPriceStr,
+                    status: 'IN PROFITS',
+                  }),
+                );
+                tracked.alertedInProfit = true;
+                autoScanner.alertsSentCount += 1;
+                autoScanner.lastDispatchError = null;
+              } catch (err) {
+                autoScanner.lastDispatchError =
+                  err instanceof Error ? err.message : 'Telegram in-profits alert failed.';
+              }
+            } else {
+              tracked.alertedInProfit = true;
             }
           }
 
@@ -1176,6 +1244,7 @@ async function startServer() {
             timestamp: new Date(latest.epoch * 1000).toISOString(),
             notes: `${candidate.reason} · SL ${effectiveAtrMult.toFixed(1)}x ATR · TP1 1.2R / TP2 ${Math.max(riskReward, 2.0).toFixed(1)}R`,
             alertedOpen: false,
+            alertedInProfit: false,
             alertedTp1: false,
             alertedClose: false,
             openedEpoch: latest.epoch,
@@ -1467,6 +1536,38 @@ async function startServer() {
     const now = Date.now();
     const sampleSignals = [
       {
+        id: 'sp-crash1000-01',
+        side: 'SELL',
+        symbol: 'Crash 1000 Index',
+        entry: '85530',
+        sl: '85586',
+        tp1: '85478',
+        tp2: '85422',
+        tp: '85422',
+        status: 'OPEN',
+        market: 'Deriv Synthetics',
+        timeframe: 'M5',
+        timestamp: new Date(now - 2 * 60_000).toISOString(),
+        notes: 'Closed M5 resistance rejection setup.',
+      },
+      {
+        id: 'sp-crash1000-profit',
+        side: 'SELL',
+        symbol: 'Crash 1000 Index',
+        entry: '85530',
+        sl: '85586',
+        tp1: '85478',
+        tp2: '85422',
+        tp: '85422',
+        hitLevel: 'In Profits',
+        hitPrice: '85502',
+        status: 'IN PROFITS',
+        market: 'Deriv Synthetics',
+        timeframe: 'M5',
+        timestamp: new Date(now - 60_000).toISOString(),
+        notes: 'Crash 1000 Index in Profits 🔥🔥',
+      },
+      {
         id: 'sp-boom500-01',
         side: 'BUY',
         symbol: 'Boom 500 Index',
@@ -1478,7 +1579,7 @@ async function startServer() {
         status: 'OPEN',
         market: 'Deriv Synthetics',
         timeframe: 'M5',
-        timestamp: new Date(now - 2 * 60_000).toISOString(),
+        timestamp: new Date(now - 4 * 60_000).toISOString(),
         notes: 'Spike detector buy zone aligned on M5.',
       },
       {
