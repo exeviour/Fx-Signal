@@ -58,4 +58,5 @@ export interface AutoScannerStatus {
   lastDispatchError: string | null;
   telegramConfigured: boolean;
   derivConfigured: boolean;
+  serverManaged?: boolean;
 }

@@ -946,7 +946,7 @@ async function startServer() {
           const candlesSinceOpen = candles.filter((c) => c.epoch >= tracked!.openedEpoch);
           const checkSet = candlesSinceOpen.length > 0 ? candlesSinceOpen : [latest];
 
-          const profitThresholdDist = Math.abs(tracked.tp1Num - tracked.entryNum) * 0.45;
+          const profitThresholdDist = Math.abs(tracked.tp1Num - tracked.entryNum) * 0.15;
           const profitTargetNum =
             tracked.side === 'BUY'
               ? tracked.entryNum + profitThresholdDist
@@ -1356,6 +1356,7 @@ async function startServer() {
       telegramConfigured: Boolean(
         process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim(),
       ),
+      serverManaged: true,
     });
   });
 

@@ -28,6 +28,7 @@ export default async function handler(req: ApiReq, res: ApiRes) {
       const candles = s.candles;
       const latest = candles[candles.length - 1];
       const closedCandles = candles.slice(0, -1);
+      const confirmBar = closedCandles[closedCandles.length - 1];
 
       let trSum = 0;
       for (let i = 1; i < candles.length; i += 1) {
@@ -49,13 +50,44 @@ export default async function handler(req: ApiReq, res: ApiRes) {
       const riskDist = atr * effectiveAtrMult;
       const tp1Dist = riskDist * 1.2;
       const tp2Dist = riskDist * Math.max(riskReward, 2.0);
-      const entryNum = latest.close;
+      const entryNum = confirmBar.close;
       const slNum = isBullish ? entryNum - riskDist : entryNum + riskDist;
       const tp1Num = isBullish ? entryNum + tp1Dist : entryNum - tp1Dist;
       const tp2Num = isBullish ? entryNum + tp2Dist : entryNum - tp2Dist;
 
+      const profitTargetNum = isBullish
+        ? entryNum + tp1Dist * 0.15
+        : entryNum - tp1Dist * 0.15;
+
+      const hitTp2 = isBullish ? latest.high >= tp2Num : latest.low <= tp2Num;
+      const hitTp1 = isBullish ? latest.high >= tp1Num : latest.low <= tp1Num;
+      const hitSl = isBullish ? latest.low <= slNum : latest.high >= slNum;
+      const inProfit = isBullish ? latest.high >= profitTargetNum : latest.low <= profitTargetNum;
+
+      let status = 'OPEN';
+      let hitLevel: string | undefined;
+      let hitPrice: string | undefined;
+
+      if (hitTp2) {
+        status = 'TP 2 HIT';
+        hitLevel = 'TP 2';
+        hitPrice = tp2Num.toFixed(s.decimals);
+      } else if (hitTp1) {
+        status = 'TP 1 HIT';
+        hitLevel = 'TP 1';
+        hitPrice = tp1Num.toFixed(s.decimals);
+      } else if (hitSl) {
+        status = 'SL HIT';
+        hitLevel = 'SL';
+        hitPrice = slNum.toFixed(s.decimals);
+      } else if (inProfit) {
+        status = 'IN PROFITS';
+        hitLevel = 'In Profits';
+        hitPrice = latest.close.toFixed(s.decimals);
+      }
+
       signals.push({
-        id: `deriv-live-${s.code}-${granularity}-${latest.epoch}`,
+        id: `deriv-live-${s.code}-${granularity}-${confirmBar.epoch}`,
         side: candidate.side,
         symbol: s.symbol,
         entry: entryNum.toFixed(s.decimals),
@@ -63,7 +95,9 @@ export default async function handler(req: ApiReq, res: ApiRes) {
         tp: tp2Num.toFixed(s.decimals),
         tp1: tp1Num.toFixed(s.decimals),
         tp2: tp2Num.toFixed(s.decimals),
-        status: 'OPEN',
+        hitLevel,
+        hitPrice,
+        status,
         market: s.code.startsWith('frx') ? 'Deriv FX & Metals' : 'Deriv Synthetics',
         timeframe: timeframeLabel,
         timestamp: new Date(latest.epoch * 1000).toISOString(),

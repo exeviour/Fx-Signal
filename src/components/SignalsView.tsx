@@ -8,6 +8,8 @@ import {
   Send,
   ArrowUpRight,
   ArrowDownRight,
+  Bell,
+  BellRing,
 } from 'lucide-react';
 import type {
   AutoScannerStatus,
@@ -45,6 +47,8 @@ interface SignalsViewProps {
   onSendTelegram: (signal: TradingSignal) => void;
   onBroadcastTelegram: (signals: TradingSignal[]) => void;
   onTestTelegram: () => void;
+  notificationPermission?: NotificationPermission | 'unsupported';
+  onEnableNotifications?: () => void;
 }
 
 type SideFilter = 'ALL' | 'BUY' | 'SELL';
@@ -79,6 +83,8 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
   onSendTelegram,
   onBroadcastTelegram,
   onTestTelegram,
+  notificationPermission = 'default',
+  onEnableNotifications,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [sideFilter, setSideFilter] = useState<SideFilter>('ALL');
@@ -308,6 +314,30 @@ export const SignalsView: React.FC<SignalsViewProps> = ({
               {testingTelegram ? 'Testing...' : 'Test Bot'}
             </button>
           </div>
+
+          {onEnableNotifications && (
+            <button
+              type="button"
+              onClick={onEnableNotifications}
+              className={`w-full min-h-[40px] px-3 py-2 rounded-xl border text-xs font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                notificationPermission === 'granted'
+                  ? 'border-emerald-200 bg-emerald-50 text-[#198754] hover:bg-emerald-100'
+                  : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              {notificationPermission === 'granted' ? (
+                <>
+                  <BellRing className="w-3.5 h-3.5" />
+                  Pop-up Alerts On
+                </>
+              ) : (
+                <>
+                  <Bell className="w-3.5 h-3.5" />
+                  Enable Pop-up Alerts
+                </>
+              )}
+            </button>
+          )}
         </div>
       </aside>
 

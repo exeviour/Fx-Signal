@@ -13,5 +13,6 @@ export default function handler(_req: ApiReq, res: ApiRes) {
     lastDispatchError: null,
     derivConfigured: status.derivConfigured,
     telegramConfigured: status.telegramConfigured,
+    serverManaged: false,
   });
 }

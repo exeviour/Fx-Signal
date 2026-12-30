@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Send,
   ArrowRight,
@@ -10,6 +10,8 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
+  BellRing,
+  X,
 } from 'lucide-react';
 import type {
   AutoScannerStatus,
@@ -22,6 +24,7 @@ import type {
 import {
   formatMt5Timeframe,
   formatRelativeTime,
+  formatSideTitle,
   readJsonSafe,
   resolveSignalTargets,
 } from './utils/url';
@@ -39,6 +42,89 @@ const DEFAULT_SCANNER: ScannerConfig = {
 };
 
 type ActiveTab = 'signals' | 'desk';
+
+interface LivePopupAlert {
+  id: string;
+  title: string;
+  body: string;
+  tone: 'profit' | 'sl' | 'open';
+  signal: TradingSignal;
+}
+
+const TELEGRAM_DISPATCH_STORAGE_KEY = 'sp_telegram_dispatched_v1';
+
+function loadDispatchedKeys(): Set<string> {
+  try {
+    const raw = localStorage.getItem(TELEGRAM_DISPATCH_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDispatchedKeys(keys: Set<string>) {
+  try {
+    const list = Array.from(keys).slice(-200);
+    localStorage.setItem(TELEGRAM_DISPATCH_STORAGE_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildSignalPopup(signal: TradingSignal): LivePopupAlert {
+  const upperStatus = String(signal.status ?? '').toUpperCase();
+  const tf = formatMt5Timeframe(signal.timeframe) || 'M5';
+  const sideLabel = formatSideTitle(signal.side);
+  const targets = resolveSignalTargets(signal);
+
+  const isTp1 = upperStatus.includes('TP 1') || upperStatus.includes('TP1');
+  const isTp2 = upperStatus.includes('TP 2') || upperStatus.includes('TP2');
+  const isTpHit = isTp1 || isTp2 || upperStatus.includes('TP HIT');
+  const isSlHit = upperStatus.includes('SL HIT') || upperStatus === 'SL';
+  const isInProfit = upperStatus.includes('IN PROFIT');
+
+  if (isTpHit) {
+    const hitLevel = signal.hitLevel || (isTp1 ? 'TP 1' : 'TP 2');
+    const hitPrice = signal.hitPrice ?? (isTp1 ? targets.tp1 : targets.tp2);
+    return {
+      id: `${signal.id}:${upperStatus}`,
+      title: `🎯 ${signal.symbol} — ${hitLevel} Hit`,
+      body: `${sideLabel} · ${tf} @ ${hitPrice}`,
+      tone: 'profit',
+      signal,
+    };
+  }
+
+  if (isSlHit) {
+    return {
+      id: `${signal.id}:${upperStatus}`,
+      title: `❌ ${signal.symbol} — SL Triggered`,
+      body: `${sideLabel} · ${tf} @ ${signal.hitPrice ?? signal.sl}`,
+      tone: 'sl',
+      signal,
+    };
+  }
+
+  if (isInProfit) {
+    return {
+      id: `${signal.id}:${upperStatus}`,
+      title: `${signal.symbol} in Profits 🔥🔥`,
+      body: `${sideLabel} · ${tf} · 🎯 TP 1: ${targets.tp1}`,
+      tone: 'profit',
+      signal,
+    };
+  }
+
+  return {
+    id: `${signal.id}:${upperStatus}`,
+    title: `🔔 ${signal.symbol} (${tf} ${sideLabel})`,
+    body: `🎯 TP 1: ${targets.tp1} · 🎯 TP 2: ${targets.tp2} · ❌ SL: ${signal.sl}`,
+    tone: 'open',
+    signal,
+  };
+}
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('signals');
@@ -68,6 +154,20 @@ export default function App() {
     setIsProfileOpen(true);
   }, []);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [livePopup, setLivePopup] = useState<LivePopupAlert | null>(null);
+  const [notificationPermission, setNotificationPermission] = useState<
+    NotificationPermission | 'unsupported'
+  >(() => (typeof Notification !== 'undefined' ? Notification.permission : 'unsupported'));
+
+  const seenStatusByModeRef = useRef<Record<string, Map<string, string>>>({
+    deriv: new Map(),
+    sample: new Map(),
+  });
+  const initializedModeRef = useRef<Record<string, boolean>>({
+    deriv: false,
+    sample: false,
+  });
+  const seenPopupKeysRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -75,37 +175,109 @@ export default function App() {
 
   useEffect(() => {
     if (!toastMessage) return;
-    const timer = setTimeout(() => setToastMessage(null), 3500);
+    const timer = setTimeout(() => setToastMessage(null), 4000);
     return () => clearTimeout(timer);
   }, [toastMessage]);
 
-  const refreshIntegrationsStatus = useCallback(async () => {
+  useEffect(() => {
+    if (!livePopup) return;
+    const timer = setTimeout(() => setLivePopup(null), 8500);
+    return () => clearTimeout(timer);
+  }, [livePopup]);
+
+  const fireBrowserNotification = useCallback((title: string, body: string, tag?: string) => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    try {
+      const notif = new Notification(title, {
+        body,
+        tag,
+        icon: '/pwa-192x192.png',
+      });
+      notif.onclick = () => {
+        window.focus();
+        notif.close();
+      };
+    } catch {
+      if ('serviceWorker' in navigator) {
+        void navigator.serviceWorker.ready
+          .then((reg) => reg.showNotification(title, { body, tag, icon: '/pwa-192x192.png' }))
+          .catch(() => {});
+      }
+    }
+  }, []);
+
+  const handleEnableNotifications = useCallback(async () => {
+    if (typeof Notification === 'undefined') {
+      setNotificationPermission('unsupported');
+      showToast('Browser pop-up alerts are not supported here. In-app pop-ups stay active.');
+      return;
+    }
+    if (Notification.permission === 'granted') {
+      setNotificationPermission('granted');
+      fireBrowserNotification(
+        'SignalPulse Pop-up Alerts Active 🔔',
+        'Crash & Boom In Profits 🔥🔥, TP 1, TP 2, and SL alerts will pop automatically.',
+        'signalpulse-test',
+      );
+      showToast('Pop-up alerts are active.');
+      return;
+    }
+    if (Notification.permission === 'denied') {
+      setNotificationPermission('denied');
+      showToast('Notifications blocked in browser settings. In-app pop-ups remain active.');
+      return;
+    }
+    try {
+      const result = await Notification.requestPermission();
+      setNotificationPermission(result);
+      if (result === 'granted') {
+        fireBrowserNotification(
+          'SignalPulse Pop-up Alerts Enabled 🔔',
+          'Instant alerts enabled for In Profits 🔥🔥, TP 1, TP 2, and SL.',
+          'signalpulse-enabled',
+        );
+        showToast('Pop-up alerts enabled.');
+      } else {
+        showToast('Browser permission dismissed. In-app pop-ups remain active.');
+      }
+    } catch {
+      showToast('Could not request browser notifications. In-app pop-ups remain active.');
+    }
+  }, [fireBrowserNotification, showToast]);
+
+  const refreshIntegrationsStatus = useCallback(async (): Promise<{
+    integrations: IntegrationsStatus;
+    autoStatus: AutoScannerStatus | null;
+  }> => {
+    let nextIntegrations = integrations;
+    let nextAuto: AutoScannerStatus | null = autoStatus;
     try {
       const [statusRes, autoRes] = await Promise.all([
         fetch('/api/integrations/status'),
         fetch('/api/auto-scanner/status'),
       ]);
       if (statusRes.ok) {
-        const data = (await statusRes.json()) as IntegrationsStatus;
-        setIntegrations(data);
+        nextIntegrations = (await statusRes.json()) as IntegrationsStatus;
+        setIntegrations(nextIntegrations);
       }
       if (autoRes.ok) {
-        const autoData = (await autoRes.json()) as AutoScannerStatus;
-        setAutoStatus(autoData);
+        nextAuto = (await autoRes.json()) as AutoScannerStatus;
+        setAutoStatus(nextAuto);
         setScanner((prev) => ({
           ...prev,
-          autoSendTelegram: autoData.enabled,
-          granularity: autoData.granularity || prev.granularity,
+          autoSendTelegram: nextAuto!.enabled,
+          granularity: nextAuto!.granularity || prev.granularity,
         }));
       }
     } catch {
       // Ignore status check error
     }
-  }, []);
+    return { integrations: nextIntegrations, autoStatus: nextAuto };
+  }, [autoStatus, integrations]);
 
   useEffect(() => {
     void refreshIntegrationsStatus();
-  }, [refreshIntegrationsStatus]);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchSignals = useCallback(
     async (options?: { mode?: FeedSourceMode; nextScanner?: ScannerConfig }) => {
@@ -126,7 +298,10 @@ export default function App() {
           endpoint = `/api/deriv/market-feed?${params.toString()}`;
         }
 
-        const res = await fetch(endpoint);
+        const [res, statusSnapshot] = await Promise.all([
+          fetch(endpoint),
+          refreshIntegrationsStatus(),
+        ]);
         const body = await readJsonSafe<Partial<SignalFeedResponse> & { error?: string }>(res);
 
         if (!res.ok) {
@@ -137,14 +312,78 @@ export default function App() {
         setSignals(loaded);
         setLastFetchedAt(body.fetchedAt || new Date().toISOString());
         setFeedMode(targetMode);
-        void refreshIntegrationsStatus();
+
+        // Detect live status transitions & In Profits / TP / SL pop-up events
+        const prevMap = seenStatusByModeRef.current[targetMode] ?? new Map<string, string>();
+        const wasInitialized = Boolean(initializedModeRef.current[targetMode]);
+        const nextMap = new Map<string, string>();
+        const alertsToPop: LivePopupAlert[] = [];
+        const signalsForClientTelegram: TradingSignal[] = [];
+        const dispatchedKeys = loadDispatchedKeys();
+        const shouldClientRelayTelegram =
+          targetMode === 'deriv' &&
+          statusSnapshot.autoStatus?.serverManaged === false &&
+          cfg.autoSendTelegram &&
+          statusSnapshot.integrations.telegramConfigured;
+
+        for (const sig of loaded) {
+          const upperStatus = String(sig.status ?? '').toUpperCase();
+          nextMap.set(sig.id, upperStatus);
+
+          const prevStatus = prevMap.get(sig.id);
+          const isMilestone =
+            upperStatus.includes('IN PROFIT') ||
+            upperStatus.includes('TP') ||
+            upperStatus.includes('SL');
+          const popupKey = `${targetMode}:${sig.id}:${upperStatus}`;
+
+          if (
+            !seenPopupKeysRef.current.has(popupKey) &&
+            (wasInitialized ? prevStatus !== upperStatus : isMilestone)
+          ) {
+            seenPopupKeysRef.current.add(popupKey);
+            const alert = buildSignalPopup(sig);
+            alertsToPop.push(alert);
+            fireBrowserNotification(alert.title, alert.body, popupKey);
+          }
+
+          if (shouldClientRelayTelegram) {
+            const dispatchKey = `${sig.id}:${upperStatus}`;
+            if (!dispatchedKeys.has(dispatchKey) && (isMilestone || wasInitialized)) {
+              dispatchedKeys.add(dispatchKey);
+              signalsForClientTelegram.push(sig);
+            }
+          }
+        }
+
+        seenStatusByModeRef.current[targetMode] = nextMap;
+        initializedModeRef.current[targetMode] = true;
+
+        if (alertsToPop.length > 0) {
+          const prioritized =
+            alertsToPop.find((a) => a.tone === 'profit') ??
+            alertsToPop.find((a) => a.tone === 'sl') ??
+            alertsToPop[0];
+          setLivePopup(prioritized);
+        }
+
+        if (signalsForClientTelegram.length > 0) {
+          saveDispatchedKeys(dispatchedKeys);
+          for (const sig of signalsForClientTelegram.slice(0, 3)) {
+            void fetch('/api/telegram/send', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(sig),
+            }).catch(() => {});
+          }
+        }
       } catch (err) {
         setFeedError(err instanceof Error ? err.message : 'Unable to fetch signals.');
       } finally {
         setLoadingSignals(false);
       }
     },
-    [feedMode, refreshIntegrationsStatus, scanner],
+    [feedMode, fireBrowserNotification, refreshIntegrationsStatus, scanner],
   );
 
   // Initial Deriv live scan on mount
@@ -152,12 +391,12 @@ export default function App() {
     void fetchSignals({ mode: 'deriv', nextScanner: scanner });
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Auto-refresh live feed every 30s
+  // Auto-refresh live feed every 20s to catch In Profits and TP/SL pops promptly
   useEffect(() => {
     if (feedMode !== 'deriv') return;
     const interval = setInterval(() => {
       void fetchSignals({ mode: 'deriv' });
-    }, 30_000);
+    }, 20_000);
     return () => clearInterval(interval);
   }, [feedMode, fetchSignals]);
 
@@ -703,6 +942,8 @@ export default function App() {
             onSendTelegram={(sig) => void handleSendTelegramAlert(sig)}
             onBroadcastTelegram={(list) => void handleBroadcastTelegram(list)}
             onTestTelegram={() => void handleTestTelegramAlert()}
+            notificationPermission={notificationPermission}
+            onEnableNotifications={() => void handleEnableNotifications()}
           />
         )}
       </main>
@@ -754,7 +995,9 @@ export default function App() {
         onClose={() => setIsProfileOpen(false)}
         onLoadDerivFeed={handleLoadDerivFeed}
         onTestTelegram={() => void handleTestTelegramAlert()}
-        onRefreshStatus={refreshIntegrationsStatus}
+        onRefreshStatus={async () => {
+          await refreshIntegrationsStatus();
+        }}
       />
 
       <SignalDetailModal
@@ -765,6 +1008,62 @@ export default function App() {
       />
 
       <OfflineIndicator />
+
+      {/* Live Signal Pop-up Notification Banner */}
+      {livePopup && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className={`fixed top-20 right-4 left-4 sm:left-auto sm:w-96 z-50 rounded-2xl border shadow-xl p-4 flex items-start gap-3 transition-all ${
+            livePopup.tone === 'profit'
+              ? 'bg-[#0F3560] border-emerald-400/50 text-white'
+              : livePopup.tone === 'sl'
+              ? 'bg-red-950 border-red-400/50 text-white'
+              : 'bg-white border-[#0F3560]/25 text-slate-900'
+          }`}
+        >
+          <div
+            className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+              livePopup.tone === 'profit'
+                ? 'bg-[#198754] text-white'
+                : livePopup.tone === 'sl'
+                ? 'bg-red-600 text-white'
+                : 'bg-[#0F3560] text-white'
+            }`}
+          >
+            <BellRing className="w-4 h-4" />
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSignal(livePopup.signal);
+              setLivePopup(null);
+            }}
+            className="flex-1 text-left min-w-0 cursor-pointer"
+          >
+            <p className="text-sm font-display font-bold leading-snug">{livePopup.title}</p>
+            <p
+              className={`text-xs font-mono mt-0.5 truncate ${
+                livePopup.tone === 'open' ? 'text-slate-600' : 'text-slate-200'
+              }`}
+            >
+              {livePopup.body}
+            </p>
+          </button>
+          <button
+            type="button"
+            onClick={() => setLivePopup(null)}
+            aria-label="Dismiss alert pop-up"
+            className={`p-1 rounded-lg shrink-0 cursor-pointer ${
+              livePopup.tone === 'open'
+                ? 'text-slate-400 hover:text-slate-700 hover:bg-slate-100'
+                : 'text-white/70 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
 
       {/* Toast Notification */}
       {toastMessage && (
