@@ -689,45 +689,75 @@ async function startServer() {
     }
   }
 
-  async function sendTelegramHtml(htmlText: string): Promise<{ messageId: number | null }> {
+  function getTelegramChatIds(): string[] {
+    const raw = [process.env.TELEGRAM_CHAT_ID, process.env.TELEGRAM_GROUP_ID]
+      .filter((v): v is string => Boolean(v && v.trim()))
+      .join(',');
+    const parts = raw
+      .split(/[\s,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return Array.from(new Set(parts));
+  }
+
+  async function sendTelegramHtml(
+    htmlText: string,
+  ): Promise<{ messageId: number | null; deliveredCount: number }> {
     const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
-    if (!botToken || !chatId) {
+    const chatIds = getTelegramChatIds();
+    if (!botToken || chatIds.length === 0) {
       throw new Error(
         'Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in AI Studio Settings -> Secrets to deliver Telegram alerts.',
       );
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const sendToOne = async (chatId: string): Promise<number | null> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+      try {
+        const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: htmlText,
+            parse_mode: 'HTML',
+            disable_web_page_preview: true,
+          }),
+          signal: controller.signal,
+        });
 
-    try {
-      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: htmlText,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        }),
-        signal: controller.signal,
-      });
+        const tgData = (await tgResponse.json().catch(() => ({}))) as {
+          ok?: boolean;
+          description?: string;
+          result?: { message_id?: number };
+        };
 
-      const tgData = (await tgResponse.json().catch(() => ({}))) as {
-        ok?: boolean;
-        description?: string;
-        result?: { message_id?: number };
-      };
+        if (!tgResponse.ok || !tgData.ok) {
+          throw new Error(tgData.description || `Telegram API returned HTTP ${tgResponse.status}`);
+        }
 
-      if (!tgResponse.ok || !tgData.ok) {
-        throw new Error(tgData.description || `Telegram API returned HTTP ${tgResponse.status}`);
+        return tgData.result?.message_id ?? null;
+      } finally {
+        clearTimeout(timer);
       }
+    };
 
-      return { messageId: tgData.result?.message_id ?? null };
-    } finally {
-      clearTimeout(timer);
+    const settled = await Promise.allSettled(chatIds.map((id) => sendToOne(id)));
+    const fulfilled = settled.filter(
+      (r): r is PromiseFulfilledResult<number | null> => r.status === 'fulfilled',
+    );
+    if (fulfilled.length === 0) {
+      const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      throw firstRejected?.reason instanceof Error
+        ? firstRejected.reason
+        : new Error('Unable to deliver Telegram message to configured chat(s).');
     }
+
+    return {
+      messageId: fulfilled[0].value,
+      deliveredCount: fulfilled.length,
+    };
   }
 
   function toMt5TfLabel(rawTf?: string): string {
@@ -1368,74 +1398,26 @@ async function startServer() {
   });
 
   app.post('/api/telegram/test', async (_req, res) => {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
-
-    if (!botToken || !chatId) {
-      res.status(503).json({
-        error:
-          'Configure TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in Settings -> Secrets to test Telegram alerts.',
-      });
-      return;
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
     try {
-      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: [
-            '<b>SignalPulse Test Alert</b>',
-            'Telegram bot delivery from SignalPulse is active and ready for live signals &amp; SL/TP hit alerts.',
-          ].join('\n'),
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        }),
-        signal: controller.signal,
-      });
-
-      const tgData = (await tgResponse.json().catch(() => ({}))) as {
-        ok?: boolean;
-        description?: string;
-        result?: { message_id?: number };
-      };
-
-      if (!tgResponse.ok || !tgData.ok) {
-        res.status(502).json({
-          error: tgData.description || `Telegram API returned HTTP ${tgResponse.status}`,
-        });
-        return;
-      }
-
+      const result = await sendTelegramHtml(
+        [
+          '<b>SignalPulse Test Alert</b>',
+          'Telegram bot delivery from SignalPulse is active and ready for live signals &amp; TP 1 / TP 2 / SL hit alerts.',
+        ].join('\n'),
+      );
       res.json({
         ok: true,
-        messageId: tgData.result?.message_id ?? null,
+        messageId: result.messageId,
+        deliveredCount: result.deliveredCount,
       });
     } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to send test Telegram alert.',
-      });
-    } finally {
-      clearTimeout(timer);
+      const message = err instanceof Error ? err.message : 'Unable to send test Telegram alert.';
+      const statusCode = message.includes('Settings -> Secrets') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
     }
   });
 
   app.post('/api/telegram/broadcast', async (req, res) => {
-    const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-    const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
-
-    if (!botToken || !chatId) {
-      res.status(503).json({
-        error:
-          'Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in AI Studio Settings -> Secrets to deliver Telegram alerts.',
-      });
-      return;
-    }
-
     const body = (req.body ?? {}) as { signals?: unknown };
     const list = Array.isArray(body.signals) ? body.signals.slice(0, 12) : [];
     if (list.length === 0) {
@@ -1466,47 +1448,18 @@ async function startServer() {
       return;
     }
 
-    const text = blocks.join('\n\n──────────\n\n');
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-
     try {
-      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          parse_mode: 'HTML',
-          disable_web_page_preview: true,
-        }),
-        signal: controller.signal,
-      });
-
-      const tgData = (await tgResponse.json().catch(() => ({}))) as {
-        ok?: boolean;
-        description?: string;
-        result?: { message_id?: number };
-      };
-
-      if (!tgResponse.ok || !tgData.ok) {
-        res.status(502).json({
-          error: tgData.description || `Telegram API returned HTTP ${tgResponse.status}`,
-        });
-        return;
-      }
-
+      const result = await sendTelegramHtml(blocks.join('\n\n──────────\n\n'));
       res.json({
         ok: true,
         sentCount: blocks.length,
-        messageId: tgData.result?.message_id ?? null,
+        deliveredCount: result.deliveredCount,
+        messageId: result.messageId,
       });
     } catch (err) {
-      res.status(502).json({
-        error: err instanceof Error ? err.message : 'Unable to send Telegram broadcast.',
-      });
-    } finally {
-      clearTimeout(timer);
+      const message = err instanceof Error ? err.message : 'Unable to send Telegram broadcast.';
+      const statusCode = message.includes('Settings -> Secrets') ? 503 : 502;
+      res.status(statusCode).json({ error: message });
     }
   });
 

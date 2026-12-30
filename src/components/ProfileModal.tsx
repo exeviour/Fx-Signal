@@ -71,18 +71,18 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-xs p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-modal-title"
     >
-      <div className="w-full sm:max-w-lg bg-white rounded-t-3xl sm:rounded-2xl border border-slate-200 shadow-xl overflow-hidden">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+      <div className="w-full sm:max-w-lg bg-[#11151D] text-[#F4F1EA] rounded-t-3xl sm:rounded-2xl border border-[#232A38] shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-[#1E2533]">
           <div>
-            <h2 id="profile-modal-title" className="text-lg font-bold text-slate-900">
-              Deriv &amp; Telegram Connection
+            <h2 id="profile-modal-title" className="text-lg font-display font-bold text-[#F4F1EA]">
+              Deriv &amp; Telegram Connections
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-[#8B95A7] mt-0.5">
               Server-side credentials keep your tokens protected outside the browser.
             </p>
           </div>
@@ -90,39 +90,39 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close account status"
-            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors cursor-pointer"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#8B95A7] hover:text-[#F4F1EA] hover:bg-[#161B26] transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="p-6 space-y-5 max-h-[80vh] overflow-y-auto">
-          <div className="p-4 rounded-xl border border-slate-200 bg-[#F3F5F8] space-y-3">
+          <div className="p-4 rounded-xl border border-[#1E2533] bg-[#0D1017] space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Active Signal Source</span>
+              <span className="text-xs font-semibold text-[#8B95A7]">Active Signal Source</span>
               {feedMode === 'deriv' ? (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#198754]">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22C55E]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Deriv Live Market
                 </span>
               ) : (
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0D6EFD]">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A853]">
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Sample MT5 Feed
                 </span>
               )}
             </div>
 
-            <div className="pt-2.5 border-t border-slate-200 space-y-2">
+            <div className="pt-2.5 border-t border-[#1E2533] space-y-2">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-700">Deriv API Secrets</span>
+                <span className="font-semibold text-[#CBD5E1]">Deriv API Secrets</span>
                 {integrations.derivConfigured ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#198754]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#22C55E]">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Configured
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
                     <AlertCircle className="w-3.5 h-3.5" />
                     Missing in Host Secrets
                   </span>
@@ -130,14 +130,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
 
               <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-700">Telegram Bot Secrets</span>
+                <span className="font-semibold text-[#CBD5E1]">Telegram Bot Secrets</span>
                 {integrations.telegramConfigured ? (
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#198754]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#22C55E]">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     Configured
                   </span>
                 ) : (
-                  <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#D4A853]">
                     <AlertCircle className="w-3.5 h-3.5" />
                     Missing in Host Secrets
                   </span>
@@ -150,7 +150,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 type="button"
                 onClick={handleRefreshSecretsStatus}
                 disabled={refreshingStatus}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[#2A3346] bg-[#161B26] text-xs font-semibold text-[#F4F1EA] hover:border-[#D4A853] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${refreshingStatus ? 'animate-spin' : ''}`} />
                 {refreshingStatus ? 'Refreshing...' : 'Check Secrets'}
@@ -159,7 +159,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 type="button"
                 onClick={handleCheckDerivAccount}
                 disabled={checkingAccount}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg border border-[#2A3346] bg-[#161B26] text-xs font-semibold text-[#F4F1EA] hover:border-[#D4A853] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${checkingAccount ? 'animate-spin' : ''}`} />
                 {checkingAccount ? 'Checking...' : 'Verify Deriv Account'}
@@ -168,7 +168,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 type="button"
                 onClick={onTestTelegram}
                 disabled={testingTelegram}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#0D6EFD] text-white text-xs font-semibold hover:bg-[#0B5ED7] disabled:opacity-50 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#D4A853] text-[#090B0F] text-xs font-semibold hover:bg-[#E2BA6B] disabled:opacity-45 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Send className="w-3.5 h-3.5" />
                 {testingTelegram ? 'Sending...' : 'Test Telegram'}
@@ -178,7 +178,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             {accountMessage && (
               <p
                 className={`text-xs font-medium leading-relaxed ${
-                  accountOk ? 'text-[#198754]' : 'text-red-700'
+                  accountOk ? 'text-[#22C55E]' : 'text-[#EF4444]'
                 }`}
               >
                 {accountMessage}
@@ -187,14 +187,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </div>
 
           {needsSecrets && (
-            <div className="p-4 rounded-xl border border-amber-200 bg-amber-50 space-y-2">
-              <h3 className="text-sm font-bold text-amber-950">
+            <div className="p-4 rounded-xl border border-[#D4A853]/35 bg-[#161B26] space-y-2">
+              <h3 className="text-sm font-display font-bold text-[#F4F1EA]">
                 Where to add your tokens &amp; Telegram ID
               </h3>
-              <p className="text-xs text-amber-900 leading-relaxed">
+              <p className="text-xs text-[#CBD5E1] leading-relaxed">
                 For security, API keys and bot tokens are never entered inside the installed app page. Add these four environment variables on your host:
               </p>
-              <ul className="text-xs text-amber-950 space-y-1 pt-0.5 list-disc list-inside">
+              <ul className="text-xs text-[#E9DFC8] space-y-1 pt-0.5 list-disc list-inside">
                 <li>
                   <strong>AI Studio:</strong> Settings → Secrets → Apply changes
                 </li>
@@ -203,7 +203,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   <strong>Redeploy</strong>
                 </li>
               </ul>
-              <ul className="text-xs font-mono text-amber-950 space-y-1 pt-1">
+              <ul className="text-xs font-mono text-[#D4A853] space-y-1 pt-1">
                 <li>TELEGRAM_BOT_TOKEN</li>
                 <li>TELEGRAM_CHAT_ID</li>
                 <li>DERIV_API_TOKEN</li>
@@ -212,11 +212,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+          <div className="flex items-center justify-end gap-3 pt-2 border-t border-[#1E2533]">
             <button
               type="button"
               onClick={onClose}
-              className="min-h-[44px] px-5 py-2 rounded-xl text-sm font-semibold text-slate-700 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-5 py-2 rounded-xl text-sm font-semibold text-[#9AA4B8] hover:text-[#F4F1EA] hover:bg-[#161B26] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Close
             </button>
@@ -226,7 +226,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 onClose();
                 onLoadDerivFeed();
               }}
-              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#198754] text-white text-sm font-semibold hover:bg-[#157347] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[44px] px-5 py-2 rounded-xl bg-[#D4A853] text-[#090B0F] text-sm font-semibold hover:bg-[#E2BA6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Sync Deriv Live
             </button>

@@ -47,56 +47,87 @@ export function escapeTelegramHtml(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+export function getTelegramChatIds(): string[] {
+  const raw = [process.env.TELEGRAM_CHAT_ID, process.env.TELEGRAM_GROUP_ID]
+    .filter((v): v is string => Boolean(v && v.trim()))
+    .join(',');
+  const parts = raw
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return Array.from(new Set(parts));
+}
+
 export function getIntegrationsStatus() {
   return {
     derivConfigured: Boolean(
       process.env.DERIV_API_TOKEN?.trim() && process.env.DERIV_APP_ID?.trim(),
     ),
     telegramConfigured: Boolean(
-      process.env.TELEGRAM_BOT_TOKEN?.trim() && process.env.TELEGRAM_CHAT_ID?.trim(),
+      process.env.TELEGRAM_BOT_TOKEN?.trim() && getTelegramChatIds().length > 0,
     ),
   };
 }
 
-export async function sendTelegramHtml(htmlText: string): Promise<{ messageId: number | null }> {
+export async function sendTelegramHtml(
+  htmlText: string,
+): Promise<{ messageId: number | null; deliveredCount: number }> {
   const botToken = process.env.TELEGRAM_BOT_TOKEN?.trim();
-  const chatId = process.env.TELEGRAM_CHAT_ID?.trim();
-  if (!botToken || !chatId) {
+  const chatIds = getTelegramChatIds();
+  if (!botToken || chatIds.length === 0) {
     throw new Error(
       'Add TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in your host Environment Variables (AI Studio Settings -> Secrets or Vercel Project Settings -> Environment Variables).',
     );
   }
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const sendToOne = async (chatId: string): Promise<number | null> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
-  try {
-    const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: htmlText,
-        parse_mode: 'HTML',
-        disable_web_page_preview: true,
-      }),
-      signal: controller.signal,
-    });
+    try {
+      const tgResponse = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: chatId,
+          text: htmlText,
+          parse_mode: 'HTML',
+          disable_web_page_preview: true,
+        }),
+        signal: controller.signal,
+      });
 
-    const tgData = (await tgResponse.json().catch(() => ({}))) as {
-      ok?: boolean;
-      description?: string;
-      result?: { message_id?: number };
-    };
+      const tgData = (await tgResponse.json().catch(() => ({}))) as {
+        ok?: boolean;
+        description?: string;
+        result?: { message_id?: number };
+      };
 
-    if (!tgResponse.ok || !tgData.ok) {
-      throw new Error(tgData.description || `Telegram API returned HTTP ${tgResponse.status}`);
+      if (!tgResponse.ok || !tgData.ok) {
+        throw new Error(tgData.description || `Telegram API returned HTTP ${tgResponse.status}`);
+      }
+
+      return tgData.result?.message_id ?? null;
+    } finally {
+      clearTimeout(timer);
     }
+  };
 
-    return { messageId: tgData.result?.message_id ?? null };
-  } finally {
-    clearTimeout(timer);
+  const settled = await Promise.allSettled(chatIds.map((id) => sendToOne(id)));
+  const fulfilled = settled.filter(
+    (r): r is PromiseFulfilledResult<number | null> => r.status === 'fulfilled',
+  );
+  if (fulfilled.length === 0) {
+    const firstRejected = settled.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+    throw firstRejected?.reason instanceof Error
+      ? firstRejected.reason
+      : new Error('Unable to deliver Telegram message to configured chat(s).');
   }
+
+  return {
+    messageId: fulfilled[0].value,
+    deliveredCount: fulfilled.length,
+  };
 }
 
 export function toMt5TfLabel(rawTf?: string): string {

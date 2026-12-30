@@ -1,13 +1,15 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  TrendingUp,
-  User,
   Send,
-  CheckCircle2,
   ArrowRight,
   Radio,
-  LayoutDashboard,
-  MessageCircle,
+  LayoutGrid,
+  User,
+  ArrowUpRight,
+  ArrowDownRight,
+  RefreshCw,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import type {
   AutoScannerStatus,
@@ -17,7 +19,12 @@ import type {
   SignalFeedResponse,
   TradingSignal,
 } from './types/signal';
-import { formatRelativeTime, readJsonSafe, resolveSignalTargets } from './utils/url';
+import {
+  formatMt5Timeframe,
+  formatRelativeTime,
+  readJsonSafe,
+  resolveSignalTargets,
+} from './utils/url';
 import { SignalsView } from './components/SignalsView';
 import { ProfileModal } from './components/ProfileModal';
 import { SignalDetailModal } from './components/SignalDetailModal';
@@ -31,7 +38,7 @@ const DEFAULT_SCANNER: ScannerConfig = {
   autoSendTelegram: true,
 };
 
-type ActiveTab = 'overview' | 'signals';
+type ActiveTab = 'signals' | 'desk';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('signals');
@@ -200,7 +207,7 @@ export default function App() {
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      showToast(`Telegram message sent for ${signal.side} ${signal.symbol}.`);
+      showToast(`Telegram alert sent for ${signal.side} ${signal.symbol}.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to send Telegram message.');
     } finally {
@@ -224,7 +231,7 @@ export default function App() {
       if (!res.ok || !data.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
-      showToast(`Sent ${data.sentCount ?? targetSignals.length} signals straight to Telegram.`);
+      showToast(`Dispatched ${data.sentCount ?? targetSignals.length} signals to Telegram.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Unable to broadcast to Telegram.');
     } finally {
@@ -248,284 +255,439 @@ export default function App() {
     }
   };
 
-  const dashboardTiles = [
-    {
-      id: 'signals',
-      title: 'Live Signals',
-      subtitle: 'Deriv live scanner',
-      accent: '#0F3560',
-      tintBg: 'bg-[#0F3560]/10',
-      icon: TrendingUp,
-      onClick: () => handleLoadDerivFeed(),
-    },
-    {
-      id: 'broadcast',
-      title: 'Send to Telegram',
-      subtitle: 'Push active signals now',
-      accent: '#198754',
-      tintBg: 'bg-[#198754]/12',
-      icon: Send,
-      onClick: () => void handleBroadcastTelegram(signals),
-    },
-    {
-      id: 'test-telegram',
-      title: 'Test Telegram',
-      subtitle: 'Send direct bot message',
-      accent: '#0D6EFD',
-      tintBg: 'bg-[#0D6EFD]/12',
-      icon: MessageCircle,
-      onClick: () => void handleTestTelegramAlert(),
-    },
-    {
-      id: 'account',
-      title: 'Account & Status',
-      subtitle: 'Deriv & Telegram status',
-      accent: '#E0A800',
-      tintBg: 'bg-[#E0A800]/15',
-      icon: User,
-      onClick: () => setIsProfileOpen(true),
-    },
-  ];
+  const deskSummary = useMemo(() => {
+    const buyCount = signals.filter((s) => {
+      const u = String(s.side ?? '').toUpperCase();
+      return u.includes('BUY') || u.includes('CALL');
+    }).length;
+    const sellCount = signals.filter((s) => {
+      const u = String(s.side ?? '').toUpperCase();
+      return u.includes('SELL') || u.includes('PUT');
+    }).length;
+    const openCount = signals.filter((s) =>
+      String(s.status ?? '').toUpperCase().includes('OPEN'),
+    ).length;
+    return { buyCount, sellCount, openCount, total: signals.length };
+  }, [signals]);
+
+  const activeTimeframeLabel = useMemo(() => {
+    const map: Record<number, string> = {
+      60: 'M1',
+      300: 'M5',
+      900: 'M15',
+      1800: 'M30',
+      3600: 'H1',
+      14400: 'H4',
+    };
+    return map[scanner.granularity] || `${scanner.granularity}s`;
+  }, [scanner.granularity]);
 
   return (
-    <div className="min-h-screen bg-[#F3F5F8] text-slate-900 flex flex-col pb-20 md:pb-0">
+    <div className="min-h-screen bg-[#090B0F] text-[#F4F1EA] flex flex-col pb-20 md:pb-0">
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
+      <header className="sticky top-0 z-30 bg-[#090B0F]/92 backdrop-blur-md border-b border-[#1E2533]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => setActiveTab('signals')}
-            className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#0F3560] whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex items-center gap-2.5 text-lg font-display font-bold tracking-tight text-[#F4F1EA] whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853] rounded-lg"
           >
-            <span className="w-8 h-8 rounded-lg bg-[#0F3560] text-white flex items-center justify-center">
-              <TrendingUp className="w-4 h-4" />
-            </span>
+            <svg
+              viewBox="0 0 32 32"
+              className="w-7 h-7 shrink-0"
+              aria-hidden="true"
+            >
+              <rect
+                x="1"
+                y="1"
+                width="30"
+                height="30"
+                rx="8"
+                fill="#11151D"
+                stroke="#D4A853"
+                strokeWidth="1.5"
+              />
+              <path
+                d="M7 20L12.5 14L16.5 17.5L24.5 9.5"
+                fill="none"
+                stroke="#D4A853"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              <path
+                d="M20.5 9.5H24.5V13.5"
+                fill="none"
+                stroke="#22C55E"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
             <span>SignalPulse</span>
           </button>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#9AA4B8]">
             <button
               type="button"
               onClick={() => setActiveTab('signals')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+              className={`py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
                 activeTab === 'signals'
-                  ? 'text-[#0F3560] font-semibold border-[#0F3560]'
-                  : 'border-transparent hover:text-slate-900'
+                  ? 'text-[#F4F1EA] font-semibold border-[#D4A853]'
+                  : 'border-transparent hover:text-[#F4F1EA]'
               }`}
             >
               Live Signals
             </button>
             <button
               type="button"
-              onClick={() => setActiveTab('overview')}
-              className={`py-1 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
-                activeTab === 'overview'
-                  ? 'text-[#0F3560] font-semibold border-[#0F3560]'
-                  : 'border-transparent hover:text-slate-900'
+              onClick={() => setActiveTab('desk')}
+              className={`py-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer border-b-2 ${
+                activeTab === 'desk'
+                  ? 'text-[#F4F1EA] font-semibold border-[#D4A853]'
+                  : 'border-transparent hover:text-[#F4F1EA]'
               }`}
             >
-              Overview
+              Command Desk
             </button>
             <button
               type="button"
               onClick={() => setIsProfileOpen(true)}
-              className="py-1 border-b-2 border-transparent hover:text-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="py-1.5 border-b-2 border-transparent hover:text-[#F4F1EA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Account &amp; Status
+              Connections
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton variant="header" />
             <button
               type="button"
               disabled={broadcastingTelegram || signals.length === 0}
               onClick={() => void handleBroadcastTelegram(signals)}
-              className="min-h-[40px] px-3 sm:px-4 py-2 rounded-xl bg-[#198754] text-white text-xs sm:text-sm font-semibold hover:bg-[#157347] disabled:opacity-50 transition-colors inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] px-3.5 sm:px-4 py-2 rounded-xl bg-[#D4A853] text-[#090B0F] text-xs sm:text-sm font-semibold hover:bg-[#E2BA6B] disabled:opacity-45 transition-colors inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Send className="w-4 h-4" />
               <span className="hidden sm:inline">
-                {broadcastingTelegram ? 'Sending...' : 'Send to Telegram'}
+                {broadcastingTelegram ? 'Sending...' : 'Push to Telegram'}
               </span>
-              <span className="sm:hidden">{broadcastingTelegram ? 'Sending' : 'Send'}</span>
+              <span className="sm:hidden">{broadcastingTelegram ? 'Sending' : 'Push'}</span>
             </button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Workspace */}
+      {/* Main Workspace */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
         {(!integrations.telegramConfigured || !integrations.derivConfigured) && (
-          <div className="bg-amber-50 border border-amber-200 rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <p className="text-xs sm:text-sm text-amber-950 leading-relaxed">
-              Add <code className="font-mono font-semibold">TELEGRAM_BOT_TOKEN</code>,{' '}
-              <code className="font-mono font-semibold">TELEGRAM_CHAT_ID</code>,{' '}
-              <code className="font-mono font-semibold">DERIV_API_TOKEN</code>, and{' '}
-              <code className="font-mono font-semibold">DERIV_APP_ID</code> in{' '}
+          <div className="bg-[#161B26] border border-[#D4A853]/35 rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm text-[#E9DFC8] leading-relaxed">
+              Add <code className="font-mono text-[#D4A853] font-semibold">TELEGRAM_BOT_TOKEN</code>,{' '}
+              <code className="font-mono text-[#D4A853] font-semibold">TELEGRAM_CHAT_ID</code>,{' '}
+              <code className="font-mono text-[#D4A853] font-semibold">DERIV_API_TOKEN</code>, and{' '}
+              <code className="font-mono text-[#D4A853] font-semibold">DERIV_APP_ID</code> in{' '}
               <strong>AI Studio → Settings → Secrets</strong> (or{' '}
-              <strong>Vercel → Settings → Environment Variables</strong>, then redeploy).
+              <strong>Vercel → Environment Variables</strong>, then redeploy).
             </p>
             <button
               type="button"
               onClick={() => setIsProfileOpen(true)}
-              className="min-h-[38px] px-4 py-1.5 rounded-xl bg-amber-900 text-white text-xs font-semibold hover:bg-amber-950 transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] text-[#090B0F] text-xs font-semibold hover:bg-[#E2BA6B] transition-colors whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-auto"
             >
               Connection Guide
             </button>
           </div>
         )}
-        {activeTab === 'overview' ? (
-          <>
-            {/* Hero Header Banner */}
-            <section className="bg-[#0F3560] text-white rounded-3xl p-6 sm:p-8 lg:p-10">
+
+        {activeTab === 'desk' ? (
+          <div className="space-y-6">
+            {/* Focal Executive Desk Header */}
+            <section className="bg-[#11151D] border border-[#1E2533] rounded-2xl p-6 sm:p-8 space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
-                <div className="space-y-3 max-w-2xl">
-                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#BFD4EC]">
-                    <CheckCircle2 className="w-4 h-4 text-[#4ADE80]" />
+                <div className="space-y-2.5 max-w-2xl">
+                  <div className="flex items-center flex-wrap gap-2 text-xs text-[#9AA4B8]">
+                    <span>{feedMode === 'deriv' ? 'Deriv Live Feed' : 'Sample MT5 Feed'}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Timeframe {activeTimeframeLabel}</span>
+                    <span aria-hidden="true">·</span>
                     <span>
-                      {integrations.telegramConfigured
-                        ? 'Direct Telegram Bot Active'
-                        : 'Deriv Live Feed Active'}
+                      {lastFetchedAt ? `Synced ${formatRelativeTime(lastFetchedAt)}` : 'Syncing market candles...'}
                     </span>
                   </div>
-                  <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-balance">
-                    SignalPulse — Deriv &amp; Telegram Live Feed
+                  <h1 className="text-2xl sm:text-3xl font-display font-bold tracking-tight text-[#F4F1EA] text-balance">
+                    Deriv &amp; Telegram Command Desk
                   </h1>
-                  <p className="text-sm sm:text-base text-[#BFD4EC] leading-relaxed max-w-xl">
-                    Live Deriv market setups stream directly into your dashboard and push straight to your Telegram chat with one tap.
+                  <p className="text-sm sm:text-base text-[#9AA4B8] leading-relaxed max-w-xl">
+                    Monitor closed-candle EMA and RSI setups, track TP 1, TP 2, and SL executions, and relay clean trade tickets directly to your Telegram channels.
                   </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
                   <PWAInstallButton variant="hero" />
                   <button
                     type="button"
                     disabled={broadcastingTelegram || signals.length === 0}
                     onClick={() => void handleBroadcastTelegram(signals)}
-                    className="min-h-[48px] px-6 py-3 rounded-xl bg-[#198754] text-white text-sm font-semibold hover:bg-[#157347] disabled:opacity-50 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl bg-[#D4A853] text-[#090B0F] text-sm font-semibold hover:bg-[#E2BA6B] disabled:opacity-45 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Send className="w-4 h-4" />
-                    Push Signals to Telegram
+                    Push Active Signals
                   </button>
                   <button
                     type="button"
                     onClick={() => setActiveTab('signals')}
-                    className="min-h-[48px] px-5 py-3 rounded-xl bg-white/10 text-white text-sm font-semibold hover:bg-white/20 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[46px] px-5 py-2.5 rounded-xl border border-[#2A3346] bg-[#161B26] text-[#F4F1EA] text-sm font-semibold hover:border-[#D4A853]/60 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    Open Live Signals
+                    Open Signal Stream
                     <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
               </div>
-            </section>
 
-            {/* 4-Tile Action Grid */}
-            <section aria-label="Quick Actions">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
-                {dashboardTiles.map((tile) => {
-                  const Icon = tile.icon;
-                  return (
-                    <button
-                      key={tile.id}
-                      type="button"
-                      onClick={tile.onClick}
-                      className="group bg-white rounded-2xl border border-slate-200 overflow-hidden text-left hover:border-slate-300 hover:-translate-y-0.5 transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0F3560] cursor-pointer"
-                    >
-                      <div className="h-1.5 w-full" style={{ backgroundColor: tile.accent }} />
-                      <div className="p-5 sm:p-6 flex flex-col items-center text-center">
-                        <div
-                          className={`w-13 h-13 rounded-full ${tile.tintBg} flex items-center justify-center mb-3.5 transition-transform duration-150 group-hover:scale-105`}
-                        >
-                          <Icon className="w-6 h-6" style={{ color: tile.accent }} />
-                        </div>
-                        <h2 className="text-base font-bold text-slate-900">{tile.title}</h2>
-                        <p className="text-xs sm:text-sm text-slate-500 mt-1 truncate max-w-full">
-                          {tile.subtitle}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })}
+              {/* 4-Column Quantitative Ledger Strip */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-5 pt-6 border-t border-[#1E2533]">
+                <div>
+                  <p className="text-xs font-medium text-[#8B95A7]">Active Setups</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-[#F4F1EA] mt-1">
+                    {deskSummary.openCount}
+                    <span className="text-sm font-normal text-[#8B95A7]"> / {deskSummary.total}</span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-[#8B95A7]">Buy / Sell Split</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums mt-1">
+                    <span className="text-[#22C55E]">{deskSummary.buyCount}</span>
+                    <span className="text-[#566175] mx-1.5">/</span>
+                    <span className="text-[#EF4444]">{deskSummary.sellCount}</span>
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-[#8B95A7]">Alerts Dispatched</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums text-[#D4A853] mt-1">
+                    {autoStatus?.alertsSentCount ?? 0}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs font-medium text-[#8B95A7]">Target Outcomes</p>
+                  <p className="text-2xl font-bold font-mono tabular-nums mt-1">
+                    <span className="text-[#22C55E]">{autoStatus?.tpHitsCount ?? 0} TP</span>
+                    <span className="text-[#566175] mx-1.5">·</span>
+                    <span className="text-[#EF4444]">{autoStatus?.slHitsCount ?? 0} SL</span>
+                  </p>
+                </div>
               </div>
             </section>
 
-            {/* Recent Signals Preview */}
-            {signals.length > 0 && (
-              <section className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            {/* 2-Column Asymmetric Desk Grid */}
+            <div className="grid grid-cols-1 lg:grid-cols-[1.5fr_1fr] gap-6 items-start">
+              {/* Left: High-Density Signal Matrix Table */}
+              <section className="bg-[#11151D] border border-[#1E2533] rounded-2xl overflow-hidden">
+                <div className="px-6 py-4 border-b border-[#1E2533] flex items-center justify-between gap-4">
                   <div>
-                    <h2 className="text-base font-bold text-slate-900">Recent Feed Signals</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Showing latest {Math.min(4, signals.length)} of {signals.length} signals
-                      {lastFetchedAt ? ` · Synced ${formatRelativeTime(lastFetchedAt)}` : ''}
+                    <h2 className="text-base font-display font-semibold text-[#F4F1EA]">
+                      Live Market Matrix
+                    </h2>
+                    <p className="text-xs text-[#8B95A7] mt-0.5">
+                      Tap any row to preview its exact Telegram alert or copy levels
                     </p>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setActiveTab('signals')}
-                    className="text-sm font-semibold text-[#0F3560] hover:underline inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    onClick={() => void fetchSignals()}
+                    disabled={loadingSignals}
+                    className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-[#2A3346] bg-[#161B26] text-xs font-semibold text-[#F4F1EA] hover:border-[#D4A853]/60 disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    View all signals
-                    <ArrowRight className="w-4 h-4" />
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingSignals ? 'animate-spin' : ''}`} />
+                    {loadingSignals ? 'Scanning...' : 'Refresh'}
                   </button>
                 </div>
 
-                <div className="divide-y divide-slate-200 border-t border-slate-200">
-                  {signals.slice(0, 4).map((s) => {
-                    const isBuy =
-                      String(s.side ?? '').toUpperCase().includes('BUY') ||
-                      String(s.side ?? '').toUpperCase().includes('CALL');
-                    const targets = resolveSignalTargets(s);
-                    const upperStatus = String(s.status ?? '').toUpperCase();
-                    const isHit = upperStatus.includes('TP') || upperStatus.includes('SL HIT');
-                    return (
-                      <div
-                        key={s.id}
-                        onClick={() => setSelectedSignal(s)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setSelectedSignal(s);
-                          }
-                        }}
-                        className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 hover:bg-slate-50/70 px-2 -mx-2 rounded-lg transition-colors cursor-pointer"
+                {signals.length === 0 ? (
+                  <div className="p-8 text-center space-y-3">
+                    <p className="text-sm font-medium text-[#F4F1EA]">
+                      No live setups available in the current scan.
+                    </p>
+                    <p className="text-xs text-[#8B95A7]">
+                      Run a fresh scan or load the sample MT5 &amp; Deriv feed to inspect signal tickets.
+                    </p>
+                    <div className="flex items-center justify-center gap-2.5 pt-2">
+                      <button
+                        type="button"
+                        onClick={handleLoadDerivFeed}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-[#D4A853] text-[#090B0F] text-xs font-semibold hover:bg-[#E2BA6B] transition-colors cursor-pointer"
                       >
-                        <div className="flex items-center gap-3">
-                          <span
-                            className={`text-xs font-bold w-11 ${
-                              isBuy ? 'text-[#198754]' : 'text-red-600'
-                            }`}
-                          >
-                            {s.side}
-                          </span>
-                          <div>
-                            <div className="text-sm font-semibold text-slate-900">{s.symbol}</div>
-                            <div className="text-xs font-mono tabular-nums text-slate-500">
-                              {isHit
-                                ? `${s.hitLevel ?? s.status} @ ${s.hitPrice ?? s.tp}`
-                                : `TP 1: ${targets.tp1} · TP 2: ${targets.tp2} · SL: ${s.sl}`}
-                            </div>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleSendTelegramAlert(s);
-                          }}
-                          className="min-h-[36px] px-3 py-1 rounded-lg bg-[#0D6EFD]/10 text-[#0D6EFD] text-xs font-semibold hover:bg-[#0D6EFD]/20 transition-colors self-start sm:self-auto cursor-pointer"
-                        >
-                          Send to Telegram
-                        </button>
-                      </div>
-                    );
-                  })}
+                        Scan Deriv Live
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleLoadSampleFeed}
+                        className="min-h-[40px] px-4 py-2 rounded-xl border border-[#2A3346] text-xs font-semibold text-[#F4F1EA] hover:border-[#D4A853]/60 transition-colors cursor-pointer"
+                      >
+                        Load Sample Feed
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#1E2533] text-[11px] font-semibold text-[#8B95A7]">
+                          <th className="py-3 px-5">Instrument</th>
+                          <th className="py-3 px-3">Side</th>
+                          <th className="py-3 px-3 text-right">TP 1</th>
+                          <th className="py-3 px-3 text-right">TP 2</th>
+                          <th className="py-3 px-3 text-right">SL</th>
+                          <th className="py-3 px-5 text-right">Relay</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#1E2533] text-sm">
+                        {signals.slice(0, 8).map((s) => {
+                          const upperSide = String(s.side ?? '').toUpperCase();
+                          const isBuy = upperSide.includes('BUY') || upperSide.includes('CALL');
+                          const targets = resolveSignalTargets(s);
+                          const tf = formatMt5Timeframe(s.timeframe);
+                          const isSending = sendingSignalId === s.id;
+                          return (
+                            <tr
+                              key={s.id}
+                              onClick={() => setSelectedSignal(s)}
+                              className="hover:bg-[#161B26] transition-colors cursor-pointer"
+                            >
+                              <td className="py-3 px-5">
+                                <div className="font-semibold text-[#F4F1EA]">{s.symbol}</div>
+                                <div className="text-xs text-[#8B95A7]">
+                                  {tf || 'M5'} · {s.status}
+                                </div>
+                              </td>
+                              <td className="py-3 px-3">
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-semibold ${
+                                    isBuy ? 'text-[#22C55E]' : 'text-[#EF4444]'
+                                  }`}
+                                >
+                                  {isBuy ? (
+                                    <ArrowUpRight className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <ArrowDownRight className="w-3.5 h-3.5" />
+                                  )}
+                                  {s.side}
+                                </span>
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-[#22C55E]">
+                                {targets.tp1}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-[#22C55E]">
+                                {targets.tp2}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono tabular-nums text-xs text-[#EF4444]">
+                                {s.sl}
+                              </td>
+                              <td className="py-3 px-5 text-right">
+                                <button
+                                  type="button"
+                                  disabled={isSending}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleSendTelegramAlert(s);
+                                  }}
+                                  className="min-h-[34px] px-3 py-1 rounded-lg border border-[#2A3346] bg-[#161B26] hover:border-[#D4A853] text-xs font-semibold text-[#F4F1EA] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+                                >
+                                  {isSending ? 'Sending' : 'Send'}
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+
+              {/* Right: Delivery Pipeline & Integrations */}
+              <section className="bg-[#11151D] border border-[#1E2533] rounded-2xl p-6 space-y-5">
+                <div>
+                  <h2 className="text-base font-display font-semibold text-[#F4F1EA]">
+                    Delivery Pipeline
+                  </h2>
+                  <p className="text-xs text-[#8B95A7] mt-0.5">
+                    Server-side relay status and quick verification controls
+                  </p>
+                </div>
+
+                <div className="divide-y divide-[#1E2533] border-y border-[#1E2533] text-sm">
+                  <div className="py-3 flex items-center justify-between gap-3">
+                    <span className="text-[#9AA4B8]">Deriv Live Feed</span>
+                    {integrations.derivConfigured ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22C55E]">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Connected
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A853]">
+                        <AlertCircle className="w-4 h-4" />
+                        Pending Secrets
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="py-3 flex items-center justify-between gap-3">
+                    <span className="text-[#9AA4B8]">Telegram Bot Relay</span>
+                    {integrations.telegramConfigured ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#22C55E]">
+                        <CheckCircle2 className="w-4 h-4" />
+                        Ready
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4A853]">
+                        <AlertCircle className="w-4 h-4" />
+                        Pending Secrets
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="py-3 flex items-center justify-between gap-3">
+                    <span className="text-[#9AA4B8]">Background Scanner</span>
+                    <span className="font-mono tabular-nums text-xs font-semibold text-[#F4F1EA]">
+                      {scanner.autoSendTelegram ? 'Active · Every 20s' : 'Paused'}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => void handleTestTelegramAlert()}
+                    disabled={testingTelegram}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#161B26] border border-[#2A3346] hover:border-[#D4A853] text-xs font-semibold text-[#F4F1EA] disabled:opacity-50 transition-colors cursor-pointer"
+                  >
+                    {testingTelegram ? 'Sending Test...' : 'Test Telegram Bot'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsProfileOpen(true)}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#161B26] border border-[#2A3346] hover:border-[#D4A853] text-xs font-semibold text-[#F4F1EA] transition-colors cursor-pointer"
+                  >
+                    Verify Deriv Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadDerivFeed}
+                    className="min-h-[44px] px-4 py-2 rounded-xl bg-[#D4A853] text-[#090B0F] hover:bg-[#E2BA6B] text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    Switch to Deriv Live
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLoadSampleFeed}
+                    className="min-h-[44px] px-4 py-2 rounded-xl border border-[#2A3346] text-xs font-semibold text-[#9AA4B8] hover:text-[#F4F1EA] hover:border-[#3A455C] transition-colors cursor-pointer"
+                  >
+                    Preview Sample Feed
+                  </button>
                 </div>
               </section>
-            )}
-          </>
+            </div>
+          </div>
         ) : (
           <SignalsView
             signals={signals}
@@ -554,13 +716,13 @@ export default function App() {
       {/* Mobile Bottom Navigation Bar */}
       <nav
         aria-label="Mobile Navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-14 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-3"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 h-15 bg-[#0D1017]/95 backdrop-blur-md border-t border-[#1E2533] grid grid-cols-3"
       >
         <button
           type="button"
           onClick={() => setActiveTab('signals')}
           className={`flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium cursor-pointer ${
-            activeTab === 'signals' ? 'text-[#0F3560] font-semibold' : 'text-slate-500'
+            activeTab === 'signals' ? 'text-[#D4A853] font-semibold' : 'text-[#8B95A7]'
           }`}
         >
           <Radio className="w-5 h-5 mb-0.5" />
@@ -569,19 +731,19 @@ export default function App() {
 
         <button
           type="button"
-          onClick={() => setActiveTab('overview')}
+          onClick={() => setActiveTab('desk')}
           className={`flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium cursor-pointer ${
-            activeTab === 'overview' ? 'text-[#0F3560] font-semibold' : 'text-slate-500'
+            activeTab === 'desk' ? 'text-[#D4A853] font-semibold' : 'text-[#8B95A7]'
           }`}
         >
-          <LayoutDashboard className="w-5 h-5 mb-0.5" />
-          <span>Overview</span>
+          <LayoutGrid className="w-5 h-5 mb-0.5" />
+          <span>Desk</span>
         </button>
 
         <button
           type="button"
           onClick={() => setIsProfileOpen(true)}
-          className="flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium text-slate-500 cursor-pointer"
+          className="flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium text-[#8B95A7] cursor-pointer"
         >
           <User className="w-5 h-5 mb-0.5" />
           <span>Account</span>
@@ -614,13 +776,13 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-18 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-sm z-50 bg-slate-900 text-white text-sm font-medium px-4 py-3 rounded-xl shadow-lg flex items-center justify-between gap-3"
+          className="fixed bottom-18 md:bottom-6 right-4 left-4 sm:left-auto sm:max-w-sm z-50 bg-[#161B26] border border-[#D4A853]/40 text-[#F4F1EA] text-sm font-medium px-4 py-3 rounded-xl shadow-xl flex items-center justify-between gap-3"
         >
           <span>{toastMessage}</span>
           <button
             type="button"
             onClick={() => setToastMessage(null)}
-            className="text-xs font-semibold text-slate-300 hover:text-white shrink-0 cursor-pointer"
+            className="text-xs font-semibold text-[#D4A853] hover:text-[#E2BA6B] shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
