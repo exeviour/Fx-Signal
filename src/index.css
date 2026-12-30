@@ -9,9 +9,9 @@
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: #090B0F;
-    color: #F4F1EA;
-    color-scheme: dark;
+    background-color: #F3F5F8;
+    color: #0F172A;
+    color-scheme: light;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
