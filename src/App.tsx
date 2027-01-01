@@ -36,7 +36,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 
 const DEFAULT_SCANNER: ScannerConfig = {
   granularity: 300,
-  atrMult: 1.5,
+  atrMult: 2.0,
   riskReward: 2.2,
   autoSendTelegram: true,
 };

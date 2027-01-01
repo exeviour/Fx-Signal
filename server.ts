@@ -518,12 +518,12 @@ async function startServer() {
     notes: string;
   }
 
-  const SCANNER_STATE_FILE = '/tmp/signalpulse-scanner-state.json';
+  const SCANNER_STATE_FILE = '/tmp/signalpulse-scanner-state-v2.json';
 
   const autoScanner = {
     enabled: true,
     granularity: 300,
-    atrMult: 1.5,
+    atrMult: 2.0,
     riskReward: 2.2,
     intervalSeconds: 20,
     lastScanAt: null as string | null,
@@ -647,121 +647,175 @@ async function startServer() {
     return 100 - 100 / (1 + rs);
   }
 
+  function computeAtr(candles: DerivCandle[], period = 14): number {
+    if (candles.length < 2) {
+      return candles[0]?.close ? candles[0].close * 0.001 : 1;
+    }
+    const start = Math.max(1, candles.length - period);
+    let trSum = 0;
+    let count = 0;
+    for (let i = start; i < candles.length; i += 1) {
+      const cur = candles[i];
+      const prev = candles[i - 1];
+      trSum += Math.max(
+        cur.high - cur.low,
+        Math.abs(cur.high - prev.close),
+        Math.abs(cur.low - prev.close),
+      );
+      count += 1;
+    }
+    const latestClose = candles[candles.length - 1].close;
+    return Math.max(trSum / Math.max(count, 1), latestClose * 0.0008);
+  }
+
+  function computeRiskTargets(params: {
+    code: string;
+    side: 'BUY' | 'SELL';
+    entryNum: number;
+    closedCandles: DerivCandle[];
+    atr14: number;
+    atrMult: number;
+    riskReward: number;
+  }): { slNum: number; tp1Num: number; tp2Num: number; riskDist: number } {
+    const { code, side, entryNum, closedCandles, atr14, atrMult, riskReward } = params;
+    const recentClosed = closedCandles.slice(-10);
+    const swingLow = Math.min(...recentClosed.map((c) => c.low));
+    const swingHigh = Math.max(...recentClosed.map((c) => c.high));
+
+    const isSpikePair = code.startsWith('BOOM') || code.startsWith('CRASH');
+    const minAtrMult = isSpikePair ? Math.max(atrMult, 2.2) : Math.max(atrMult, 1.9);
+    const maxAtrMult = 3.2;
+
+    const rawSwingDist =
+      side === 'BUY'
+        ? Math.max(0, entryNum - swingLow) + atr14 * 0.55
+        : Math.max(0, swingHigh - entryNum) + atr14 * 0.55;
+
+    const riskDist = Math.min(Math.max(rawSwingDist, atr14 * minAtrMult), atr14 * maxAtrMult);
+    const tp1Dist = riskDist * 0.9;
+    const tp2Dist = riskDist * Math.min(Math.max(riskReward * 0.78, 1.5), 1.9);
+
+    if (side === 'BUY') {
+      return {
+        slNum: entryNum - riskDist,
+        tp1Num: entryNum + tp1Dist,
+        tp2Num: entryNum + tp2Dist,
+        riskDist,
+      };
+    }
+    return {
+      slNum: entryNum + riskDist,
+      tp1Num: entryNum - tp1Dist,
+      tp2Num: entryNum - tp2Dist,
+      riskDist,
+    };
+  }
+
   function evaluateConfluenceSetup(
     code: string,
     closedCandles: DerivCandle[],
   ): { side: 'BUY' | 'SELL'; score: number; reason: string } | null {
-    if (closedCandles.length < 30) return null;
+    if (closedCandles.length < 35) return null;
     const closes = closedCandles.map((c) => c.close);
+    const prevCloses = closes.slice(0, -3);
     const last = closedCandles[closedCandles.length - 1];
     const prev = closedCandles[closedCandles.length - 2];
 
+    const atr14 = computeAtr(closedCandles, 14);
     const ema9 = computeEma(closes, 9);
     const ema21 = computeEma(closes, 21);
     const ema50 = computeEma(closes.slice(-55), Math.min(50, closes.length));
+    const prevEma21 = computeEma(prevCloses, 21);
+    const prevEma50 = computeEma(prevCloses.slice(-55), Math.min(50, prevCloses.length));
     const rsi = computeRsi(closes, 14);
+
+    const lastRange = last.high - last.low;
+    const lastBody = Math.abs(last.close - last.open);
+    if (lastRange <= 0 || lastRange > atr14 * 2.8) return null;
+    if (lastBody / lastRange < 0.25) return null;
+    if (Math.abs(ema9 - ema21) < atr14 * 0.08) return null;
+
     const isBullBar = last.close > last.open;
     const isBearBar = last.close < last.open;
-
     const isBoom = code.startsWith('BOOM');
     const isCrash = code.startsWith('CRASH');
+    const distFromEma21 = (last.close - ema21) / atr14;
 
-    if (isBoom) {
-      // Boom spikes upward: only consider high-conviction BUY setups, avoid exhausted tops
-      let score = 0;
-      const tags: string[] = [];
-      if (rsi <= 46) {
-        score += 35;
-        tags.push(`RSI ${rsi.toFixed(0)} pullback`);
-      } else if (rsi <= 62 && ema9 > ema21) {
-        score += 25;
-        tags.push(`RSI ${rsi.toFixed(0)} momentum`);
-      } else if (rsi > 70) {
-        return null; // Do not chase exhausted spike top
-      }
-      if (ema9 > ema21) {
-        score += 25;
-        tags.push('EMA9>21');
-      }
-      if (last.close > ema50) {
-        score += 15;
-        tags.push('>EMA50');
-      }
-      if (isBullBar && last.close >= prev.close) {
-        score += 25;
-        tags.push('Bull close');
-      }
-      if (score >= 70) {
-        return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
-      }
-      return null;
-    }
-
-    if (isCrash) {
-      // Crash spikes downward: only consider high-conviction SELL setups, avoid oversold bottoms
-      let score = 0;
-      const tags: string[] = [];
-      if (rsi >= 54) {
-        score += 35;
-        tags.push(`RSI ${rsi.toFixed(0)} rally`);
-      } else if (rsi >= 38 && ema9 < ema21) {
-        score += 25;
-        tags.push(`RSI ${rsi.toFixed(0)} momentum`);
-      } else if (rsi < 30) {
-        return null; // Do not chase exhausted crash bottom
-      }
-      if (ema9 < ema21) {
-        score += 25;
-        tags.push('EMA9<21');
-      }
-      if (last.close < ema50) {
-        score += 15;
-        tags.push('<EMA50');
-      }
-      if (isBearBar && last.close <= prev.close) {
-        score += 25;
-        tags.push('Bear close');
-      }
-      if (score >= 70) {
-        return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
-      }
-      return null;
-    }
-
-    // Volatility & FX/Metals: require clear trend + RSI anti-exhaustion + closed bar confirmation
-    if (ema9 > ema21 && isBullBar && rsi >= 42 && rsi <= 68) {
-      let score = 50;
-      const tags = ['EMA9>21', `RSI ${rsi.toFixed(0)}`, 'Bull close'];
-      if (ema21 > ema50) {
-        score += 25;
-        tags.push('EMA21>50');
-      }
-      if (last.close > prev.high) {
-        score += 20;
-        tags.push('Break high');
-      } else if (last.close > prev.close) {
-        score += 15;
-      }
-      if (score >= 70) {
-        return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+    if (
+      isBullBar &&
+      ema9 > ema21 &&
+      ema21 > prevEma21 &&
+      last.close > ema21 &&
+      distFromEma21 <= 1.85 &&
+      rsi >= 45 &&
+      rsi <= 66
+    ) {
+      if (isBoom && lastBody > atr14 * 1.8) {
+        // Skip exhausted Boom spike bar
+      } else if (isCrash && !(ema21 > ema50 && ema50 >= prevEma50)) {
+        // Only buy Crash when broader structure is clearly rising
+      } else {
+        let score = 50;
+        const tags = ['EMA9>21', `RSI ${rsi.toFixed(0)}`, 'Bull close'];
+        if (ema21 > ema50 && ema50 >= prevEma50) {
+          score += 25;
+          tags.push('EMA21>50');
+        }
+        const closeQuality = (last.close - last.low) / lastRange;
+        if (closeQuality >= 0.6 && last.close > prev.close) {
+          score += 15;
+          tags.push('Strong close');
+        }
+        const nearPullback =
+          last.low <= ema9 + atr14 * 0.25 ||
+          prev.low <= ema21 + atr14 * 0.25 ||
+          distFromEma21 <= 1.25;
+        if (nearPullback) {
+          score += 10;
+          tags.push('Pullback entry');
+        }
+        if (score >= 80) {
+          return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+        }
       }
     }
 
-    if (ema9 < ema21 && isBearBar && rsi <= 58 && rsi >= 32) {
-      let score = 50;
-      const tags = ['EMA9<21', `RSI ${rsi.toFixed(0)}`, 'Bear close'];
-      if (ema21 < ema50) {
-        score += 25;
-        tags.push('EMA21<50');
-      }
-      if (last.close < prev.low) {
-        score += 20;
-        tags.push('Break low');
-      } else if (last.close < prev.close) {
-        score += 15;
-      }
-      if (score >= 70) {
-        return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+    if (
+      isBearBar &&
+      ema9 < ema21 &&
+      ema21 < prevEma21 &&
+      last.close < ema21 &&
+      distFromEma21 >= -1.85 &&
+      rsi <= 55 &&
+      rsi >= 34
+    ) {
+      if (isCrash && lastBody > atr14 * 1.8) {
+        // Skip exhausted Crash spike bar
+      } else if (isBoom && !(ema21 < ema50 && ema50 <= prevEma50)) {
+        // Only sell Boom when broader structure is clearly falling
+      } else {
+        let score = 50;
+        const tags = ['EMA9<21', `RSI ${rsi.toFixed(0)}`, 'Bear close'];
+        if (ema21 < ema50 && ema50 <= prevEma50) {
+          score += 25;
+          tags.push('EMA21<50');
+        }
+        const closeQuality = (last.high - last.close) / lastRange;
+        if (closeQuality >= 0.6 && last.close < prev.close) {
+          score += 15;
+          tags.push('Strong close');
+        }
+        const nearPullback =
+          last.high >= ema9 - atr14 * 0.25 ||
+          prev.high >= ema21 - atr14 * 0.25 ||
+          distFromEma21 >= -1.25;
+        if (nearPullback) {
+          score += 10;
+          tags.push('Pullback entry');
+        }
+        if (score >= 80) {
+          return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+        }
       }
     }
 
@@ -999,27 +1053,24 @@ async function startServer() {
       const outputSignals: Array<Record<string, unknown>> = [];
 
       for (const s of seriesList) {
-        if (s.candles.length < 5) continue;
+        if (s.candles.length < 36) continue;
         const candles = s.candles;
         const latest = candles[candles.length - 1];
-        const recent = candles.slice(-10);
-        const avgClose = recent.reduce((acc, c) => acc + c.close, 0) / recent.length;
-
-        let trSum = 0;
-        for (let i = 1; i < candles.length; i += 1) {
-          const cur = candles[i];
-          const prev = candles[i - 1];
-          const tr = Math.max(
-            cur.high - cur.low,
-            Math.abs(cur.high - prev.close),
-            Math.abs(cur.low - prev.close),
-          );
-          trSum += tr;
-        }
-        const atr = Math.max(trSum / Math.max(candles.length - 1, 1), latest.close * 0.0006);
+        const closedCandles = candles.slice(0, -1);
+        const atr14 = computeAtr(closedCandles, 14);
 
         const setupKey = `${s.code}:${granularity}`;
         let tracked = autoScanner.trackedSetups.get(setupKey);
+
+        // Expire stale setups older than 18 candles that haven't resolved
+        if (
+          tracked &&
+          (tracked.status === 'OPEN' || tracked.status === 'IN PROFITS') &&
+          latest.epoch - tracked.openedEpoch >= granularity * 18
+        ) {
+          autoScanner.trackedSetups.delete(setupKey);
+          tracked = undefined;
+        }
 
         if (
           tracked &&
@@ -1028,16 +1079,17 @@ async function startServer() {
           const candlesSinceOpen = candles.filter((c) => c.epoch >= tracked!.openedEpoch);
           const checkSet = candlesSinceOpen.length > 0 ? candlesSinceOpen : [latest];
 
-          const profitThresholdDist = Math.abs(tracked.tp1Num - tracked.entryNum) * 0.15;
+          const profitThresholdDist = Math.abs(tracked.tp1Num - tracked.entryNum) * 0.18;
           const profitTargetNum =
             tracked.side === 'BUY'
               ? tracked.entryNum + profitThresholdDist
               : tracked.entryNum - profitThresholdDist;
 
           let sawInProfit = false;
-          let sawTp1 = false;
+          let sawTp1 = tracked.alertedTp1 || tracked.status === 'TP 1 HIT';
           let sawTp2 = false;
           let sawSl = false;
+          let hitBreakevenAfterTp1 = false;
           let inProfitEpoch = latest.epoch;
           let tp1Epoch = latest.epoch;
           let tp2Epoch = latest.epoch;
@@ -1050,8 +1102,9 @@ async function startServer() {
               tracked.side === 'BUY' ? c.high >= tracked.tp2Num : c.low <= tracked.tp2Num;
             const cTp1 =
               tracked.side === 'BUY' ? c.high >= tracked.tp1Num : c.low <= tracked.tp1Num;
+            const activeSlNum = sawTp1 ? tracked.entryNum : tracked.slNum;
             const cSl =
-              tracked.side === 'BUY' ? c.low <= tracked.slNum : c.high >= tracked.slNum;
+              tracked.side === 'BUY' ? c.low <= activeSlNum : c.high >= activeSlNum;
 
             if (cInProfit && !sawInProfit) {
               sawInProfit = true;
@@ -1064,10 +1117,16 @@ async function startServer() {
             if (cTp2 && !sawTp2) {
               sawTp2 = true;
               tp2Epoch = c.epoch;
+              break;
             }
-            if (cSl && !sawSl) {
-              sawSl = true;
-              slEpoch = c.epoch;
+            if (cSl) {
+              if (sawTp1) {
+                hitBreakevenAfterTp1 = true;
+              } else if (!sawSl) {
+                sawSl = true;
+                slEpoch = c.epoch;
+              }
+              break;
             }
           }
 
@@ -1290,6 +1349,12 @@ async function startServer() {
             }
           }
 
+          if (hitBreakevenAfterTp1 && !sawTp2) {
+            tracked.alertedClose = true;
+            autoScanner.cooldownUntilEpoch.set(setupKey, latest.epoch + granularity * 2);
+            autoScanner.trackedSetups.delete(setupKey);
+          }
+
           if (tracked.alertedClose || tracked.status === 'SL HIT' || tracked.status === 'TP 2 HIT') {
             autoScanner.cooldownUntilEpoch.set(setupKey, latest.epoch + granularity * 2);
           }
@@ -1300,39 +1365,31 @@ async function startServer() {
             continue;
           }
 
-          const closedCandles = candles.slice(0, -1);
           const candidate = evaluateConfluenceSetup(s.code, closedCandles);
           if (!candidate) {
             autoScanner.skippedChoppyCount += 1;
             continue;
           }
 
-          // Anchor setup to the first closed candle in the unbroken confluence streak
-          // so entry, TP 1, TP 2, and SL remain deterministic and never duplicate across ticks/restarts.
-          let entrySliceLen = closedCandles.length;
-          const maxLookback = Math.min(8, closedCandles.length - 30);
-          for (let step = 1; step <= maxLookback; step += 1) {
-            const prevCandles = closedCandles.slice(0, closedCandles.length - step);
-            const prevCandidate = evaluateConfluenceSetup(s.code, prevCandles);
-            if (prevCandidate && prevCandidate.side === candidate.side) {
-              entrySliceLen = prevCandles.length;
-            } else {
-              break;
-            }
+          const lastClosed = closedCandles[closedCandles.length - 1];
+          // Do not enter if current forming candle already jumped too far past signal close
+          if (Math.abs(latest.close - lastClosed.close) > atr14 * 1.1) {
+            autoScanner.skippedChoppyCount += 1;
+            continue;
           }
 
-          const entryBar = closedCandles[entrySliceLen - 1];
           const side: 'BUY' | 'SELL' = candidate.side;
-          const isBullish = side === 'BUY';
-          const effectiveAtrMult = Math.max(atrMult, 1.4);
-          const riskDist = atr * effectiveAtrMult;
-          const tp1Dist = riskDist * 1.2;
-          const tp2Dist = riskDist * Math.max(riskReward, 2.0);
-          const entryNum = entryBar.close;
-          const slNum = isBullish ? entryNum - riskDist : entryNum + riskDist;
-          const tp1Num = isBullish ? entryNum + tp1Dist : entryNum - tp1Dist;
-          const tp2Num = isBullish ? entryNum + tp2Dist : entryNum - tp2Dist;
-          const setupId = `deriv-live-${s.code}-${granularity}-${entryBar.epoch}`;
+          const entryNum = latest.close;
+          const { slNum, tp1Num, tp2Num } = computeRiskTargets({
+            code: s.code,
+            side,
+            entryNum,
+            closedCandles,
+            atr14,
+            atrMult,
+            riskReward,
+          });
+          const setupId = `deriv-live-${s.code}-${granularity}-${latest.epoch}`;
 
           tracked = {
             id: setupId,
@@ -1351,13 +1408,13 @@ async function startServer() {
             status: 'OPEN',
             market: s.code.startsWith('frx') ? 'Deriv FX & Metals' : 'Deriv Synthetics',
             timeframe: timeframeLabel,
-            timestamp: new Date(entryBar.epoch * 1000).toISOString(),
-            notes: `${candidate.reason} · SL ${effectiveAtrMult.toFixed(1)}x ATR · TP1 1.2R / TP2 ${Math.max(riskReward, 2.0).toFixed(1)}R`,
+            timestamp: new Date().toISOString(),
+            notes: `${candidate.reason} · Swing SL · TP1 0.9R / TP2 1.7R`,
             alertedOpen: false,
             alertedInProfit: false,
             alertedTp1: false,
             alertedClose: false,
-            openedEpoch: entryBar.epoch,
+            openedEpoch: latest.epoch,
           };
           autoScanner.trackedSetups.set(setupKey, tracked);
 
@@ -1522,8 +1579,8 @@ async function startServer() {
     const granularity = ALLOWED_GRANULARITIES.has(rawGranularity) ? rawGranularity : 300;
     autoScanner.granularity = granularity;
 
-    const rawAtrMult = Number.parseFloat(String(req.query.atrMult ?? '1'));
-    const atrMult = Number.isFinite(rawAtrMult) ? Math.min(Math.max(rawAtrMult, 0.5), 5.0) : 1.0;
+    const rawAtrMult = Number.parseFloat(String(req.query.atrMult ?? '2.0'));
+    const atrMult = Number.isFinite(rawAtrMult) ? Math.min(Math.max(rawAtrMult, 1.0), 5.0) : 2.0;
 
     const rawRr = Number.parseFloat(String(req.query.rr ?? '2'));
     const riskReward = Number.isFinite(rawRr) ? Math.min(Math.max(rawRr, 0.5), 10.0) : 2.0;

@@ -266,113 +266,177 @@ function computeRsi(closes: number[], period = 14): number {
   return 100 - 100 / (1 + gains / losses);
 }
 
+export function computeAtr(candles: DerivCandle[], period = 14): number {
+  if (candles.length < 2) {
+    return candles[0]?.close ? candles[0].close * 0.001 : 1;
+  }
+  const start = Math.max(1, candles.length - period);
+  let trSum = 0;
+  let count = 0;
+  for (let i = start; i < candles.length; i += 1) {
+    const cur = candles[i];
+    const prev = candles[i - 1];
+    trSum += Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prev.close),
+      Math.abs(cur.low - prev.close),
+    );
+    count += 1;
+  }
+  const latestClose = candles[candles.length - 1].close;
+  return Math.max(trSum / Math.max(count, 1), latestClose * 0.0008);
+}
+
+export function computeRiskTargets(params: {
+  code: string;
+  side: 'BUY' | 'SELL';
+  entryNum: number;
+  closedCandles: DerivCandle[];
+  atr14: number;
+  atrMult: number;
+  riskReward: number;
+}): { slNum: number; tp1Num: number; tp2Num: number; riskDist: number } {
+  const { code, side, entryNum, closedCandles, atr14, atrMult, riskReward } = params;
+  const recentClosed = closedCandles.slice(-10);
+  const swingLow = Math.min(...recentClosed.map((c) => c.low));
+  const swingHigh = Math.max(...recentClosed.map((c) => c.high));
+
+  const isSpikePair = code.startsWith('BOOM') || code.startsWith('CRASH');
+  const minAtrMult = isSpikePair ? Math.max(atrMult, 2.2) : Math.max(atrMult, 1.9);
+  const maxAtrMult = 3.2;
+
+  const rawSwingDist =
+    side === 'BUY'
+      ? Math.max(0, entryNum - swingLow) + atr14 * 0.55
+      : Math.max(0, swingHigh - entryNum) + atr14 * 0.55;
+
+  const riskDist = Math.min(Math.max(rawSwingDist, atr14 * minAtrMult), atr14 * maxAtrMult);
+  const tp1Dist = riskDist * 0.9;
+  const tp2Dist = riskDist * Math.min(Math.max(riskReward * 0.78, 1.5), 1.9);
+
+  if (side === 'BUY') {
+    return {
+      slNum: entryNum - riskDist,
+      tp1Num: entryNum + tp1Dist,
+      tp2Num: entryNum + tp2Dist,
+      riskDist,
+    };
+  }
+  return {
+    slNum: entryNum + riskDist,
+    tp1Num: entryNum - tp1Dist,
+    tp2Num: entryNum - tp2Dist,
+    riskDist,
+  };
+}
+
 export function evaluateConfluenceSetup(
   code: string,
   closedCandles: DerivCandle[],
 ): { side: 'BUY' | 'SELL'; score: number; reason: string } | null {
-  if (closedCandles.length < 30) return null;
+  if (closedCandles.length < 35) return null;
   const closes = closedCandles.map((c) => c.close);
+  const prevCloses = closes.slice(0, -3);
   const last = closedCandles[closedCandles.length - 1];
   const prev = closedCandles[closedCandles.length - 2];
 
+  const atr14 = computeAtr(closedCandles, 14);
   const ema9 = computeEma(closes, 9);
   const ema21 = computeEma(closes, 21);
   const ema50 = computeEma(closes.slice(-55), Math.min(50, closes.length));
+  const prevEma21 = computeEma(prevCloses, 21);
+  const prevEma50 = computeEma(prevCloses.slice(-55), Math.min(50, prevCloses.length));
   const rsi = computeRsi(closes, 14);
+
+  const lastRange = last.high - last.low;
+  const lastBody = Math.abs(last.close - last.open);
+  if (lastRange <= 0 || lastRange > atr14 * 2.8) return null;
+  if (lastBody / lastRange < 0.25) return null;
+  if (Math.abs(ema9 - ema21) < atr14 * 0.08) return null;
+
   const isBullBar = last.close > last.open;
   const isBearBar = last.close < last.open;
+  const isBoom = code.startsWith('BOOM');
+  const isCrash = code.startsWith('CRASH');
+  const distFromEma21 = (last.close - ema21) / atr14;
 
-  if (code.startsWith('BOOM')) {
-    let score = 0;
-    const tags: string[] = [];
-    if (rsi <= 46) {
-      score += 35;
-      tags.push(`RSI ${rsi.toFixed(0)} pullback`);
-    } else if (rsi <= 62 && ema9 > ema21) {
-      score += 25;
-      tags.push(`RSI ${rsi.toFixed(0)} momentum`);
-    } else if (rsi > 70) {
-      return null;
-    }
-    if (ema9 > ema21) {
-      score += 25;
-      tags.push('EMA9>21');
-    }
-    if (last.close > ema50) {
-      score += 15;
-      tags.push('>EMA50');
-    }
-    if (isBullBar && last.close >= prev.close) {
-      score += 25;
-      tags.push('Bull close');
-    }
-    return score >= 70
-      ? { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` }
-      : null;
-  }
-
-  if (code.startsWith('CRASH')) {
-    let score = 0;
-    const tags: string[] = [];
-    if (rsi >= 54) {
-      score += 35;
-      tags.push(`RSI ${rsi.toFixed(0)} rally`);
-    } else if (rsi >= 38 && ema9 < ema21) {
-      score += 25;
-      tags.push(`RSI ${rsi.toFixed(0)} momentum`);
-    } else if (rsi < 30) {
-      return null;
-    }
-    if (ema9 < ema21) {
-      score += 25;
-      tags.push('EMA9<21');
-    }
-    if (last.close < ema50) {
-      score += 15;
-      tags.push('<EMA50');
-    }
-    if (isBearBar && last.close <= prev.close) {
-      score += 25;
-      tags.push('Bear close');
-    }
-    return score >= 70
-      ? { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` }
-      : null;
-  }
-
-  if (ema9 > ema21 && isBullBar && rsi >= 42 && rsi <= 68) {
-    let score = 50;
-    const tags = ['EMA9>21', `RSI ${rsi.toFixed(0)}`, 'Bull close'];
-    if (ema21 > ema50) {
-      score += 25;
-      tags.push('EMA21>50');
-    }
-    if (last.close > prev.high) {
-      score += 20;
-      tags.push('Break high');
-    } else if (last.close > prev.close) {
-      score += 15;
-    }
-    if (score >= 70) {
-      return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+  // Evaluate BUY setup across all instruments (including Crash bullish drifts & Boom pullbacks)
+  if (
+    isBullBar &&
+    ema9 > ema21 &&
+    ema21 > prevEma21 &&
+    last.close > ema21 &&
+    distFromEma21 <= 1.85 &&
+    rsi >= 45 &&
+    rsi <= 66
+  ) {
+    if (isBoom && lastBody > atr14 * 1.8) {
+      // Do not buy right after an exhausted Boom upward spike
+    } else if (isCrash && !(ema21 > ema50 && ema50 >= prevEma50)) {
+      // Only buy Crash when broader structure is clearly rising
+    } else {
+      let score = 50;
+      const tags = ['EMA9>21', `RSI ${rsi.toFixed(0)}`, 'Bull close'];
+      if (ema21 > ema50 && ema50 >= prevEma50) {
+        score += 25;
+        tags.push('EMA21>50');
+      }
+      const closeQuality = (last.close - last.low) / lastRange;
+      if (closeQuality >= 0.6 && last.close > prev.close) {
+        score += 15;
+        tags.push('Strong close');
+      }
+      const nearPullback =
+        last.low <= ema9 + atr14 * 0.25 ||
+        prev.low <= ema21 + atr14 * 0.25 ||
+        distFromEma21 <= 1.25;
+      if (nearPullback) {
+        score += 10;
+        tags.push('Pullback entry');
+      }
+      if (score >= 80) {
+        return { side: 'BUY', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
     }
   }
 
-  if (ema9 < ema21 && isBearBar && rsi <= 58 && rsi >= 32) {
-    let score = 50;
-    const tags = ['EMA9<21', `RSI ${rsi.toFixed(0)}`, 'Bear close'];
-    if (ema21 < ema50) {
-      score += 25;
-      tags.push('EMA21<50');
-    }
-    if (last.close < prev.low) {
-      score += 20;
-      tags.push('Break low');
-    } else if (last.close < prev.close) {
-      score += 15;
-    }
-    if (score >= 70) {
-      return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+  // Evaluate SELL setup across all instruments (including Boom bearish drifts & Crash rallies)
+  if (
+    isBearBar &&
+    ema9 < ema21 &&
+    ema21 < prevEma21 &&
+    last.close < ema21 &&
+    distFromEma21 >= -1.85 &&
+    rsi <= 55 &&
+    rsi >= 34
+  ) {
+    if (isCrash && lastBody > atr14 * 1.8) {
+      // Do not sell right after an exhausted Crash downward spike
+    } else if (isBoom && !(ema21 < ema50 && ema50 <= prevEma50)) {
+      // Only sell Boom when broader structure is clearly falling
+    } else {
+      let score = 50;
+      const tags = ['EMA9<21', `RSI ${rsi.toFixed(0)}`, 'Bear close'];
+      if (ema21 < ema50 && ema50 <= prevEma50) {
+        score += 25;
+        tags.push('EMA21<50');
+      }
+      const closeQuality = (last.high - last.close) / lastRange;
+      if (closeQuality >= 0.6 && last.close < prev.close) {
+        score += 15;
+        tags.push('Strong close');
+      }
+      const nearPullback =
+        last.high >= ema9 - atr14 * 0.25 ||
+        prev.high >= ema21 - atr14 * 0.25 ||
+        distFromEma21 >= -1.25;
+      if (nearPullback) {
+        score += 10;
+        tags.push('Pullback entry');
+      }
+      if (score >= 80) {
+        return { side: 'SELL', score, reason: `Score ${score}/100 · ${tags.join(' · ')}` };
+      }
     }
   }
 
